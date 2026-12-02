@@ -66,6 +66,13 @@ fun com.droid.wayfinder.data.FileEntry.localizedTypeLabel(): String = when {
 
 @Composable
 @ReadOnlyComposable
+fun localizeDynamicLabel(label: String): String {
+    val phone = localizePhoneName(label)
+    return if (phone != label) phone else localizeRootLabel(label)
+}
+
+@Composable
+@ReadOnlyComposable
 fun localizeRootLabel(label: String): String = when (label) {
     "Internal storage", "Internal Storage" -> stringResource(com.droid.wayfinder.R.string.sidebar_internal_storage)
     "Linux files" -> stringResource(com.droid.wayfinder.R.string.sidebar_linux_files)
@@ -120,10 +127,12 @@ fun AppState.localizedRootLabels(): Map<String, String> {
     }
     return virtualLabels +
         roots.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to localizeRootLabel(it.label) } +
-        mounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
+        mounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to localizeRootLabel(it.label) } +
         driveAccounts.mapNotNull { acc ->
             acc.mountPath?.let { com.droid.wayfinder.data.FsPath.normalize(it) to "$driveLabel (${acc.email})" }
         }.toMap() +
+        oneDriveAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
+        dropboxAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
         pairedPhone?.takeIf { it.isMounted && it.path != com.droid.wayfinder.data.FsPath.PHONE_ROOT }
             ?.let {
                 val pName = localizePhoneName(it.name)

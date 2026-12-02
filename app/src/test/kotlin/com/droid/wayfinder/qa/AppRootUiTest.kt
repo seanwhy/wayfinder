@@ -75,7 +75,7 @@ class AppRootUiTest {
         launch { dir("Alpha"); dir("Beta"); vm.newTab(pathOf("Alpha")); vm.newTab(pathOf("Beta")) }
         rule.onAllNodesWithText("Alpha")[0].assertIsDisplayed()
         rule.onAllNodesWithText("Beta")[0].assertIsDisplayed()
-        rule.onNodeWithContentDescription("New tab (Ctrl+T)").performClick()
+        rule.onNodeWithContentDescription("New tab").performClick()
         idle()
         assertEquals(4, h.s.tabs.size)
         // Click a tab to activate it, middle-click to close it.
@@ -136,7 +136,7 @@ class AppRootUiTest {
         root().performKeyInput { pressKey(Key.Spacebar) }
         idle()
         assertEquals(h.pathOf("story.txt"), h.s.quickLook)
-        rule.onNodeWithContentDescription("Close (Space)").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Close").assertIsDisplayed()
         rule.onAllNodesWithText("Once upon a time", substring = true)[0].assertIsDisplayed()
         root().performKeyInput { pressKey(Key.Escape) }
         idle()
@@ -264,7 +264,40 @@ class AppRootUiTest {
         rule.waitForIdle()
         rule.onNodeWithText("Linux VM", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithText("Pixel 9", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Dropbox", useUnmergedTree = true).assertIsDisplayed()
         val betaNodes = rule.onAllNodesWithText("Beta", useUnmergedTree = true).fetchSemanticsNodes()
-        assertEquals("Expected Beta badge on both Linux VM and Phone sidebar rows", 2, betaNodes.size)
+        assertEquals("Expected Beta badge on Linux VM, Phone, and Dropbox sidebar entries", 3, betaNodes.size)
+    }
+
+    @Test fun repeatedZoomUpdatesToastInRealTimeAndDismissesQuickly() {
+        launch { file("z.txt"); navigate(root.path) }
+        rule.mainClock.autoAdvance = false
+        try {
+            h.vm.zoomBy(1)
+            rule.mainClock.advanceTimeBy(100)
+            rule.waitForIdle()
+            rule.onNodeWithText("Interface zoom: 110%").assertIsDisplayed()
+
+            // Rapidly zoom again: must update in place without queuing behind the first toast.
+            h.vm.zoomBy(1)
+            h.vm.zoomBy(1)
+            rule.mainClock.advanceTimeBy(100)
+            rule.waitForIdle()
+            rule.onNodeWithText("Interface zoom: 130%").assertIsDisplayed()
+            assertTrue(
+                "Stale zoom percentage should not remain queued or displayed",
+                rule.onAllNodesWithText("Interface zoom: 110%").fetchSemanticsNodes().isEmpty(),
+            )
+
+            // Advancing past the ephemeral timeout + fade-out dismisses the toast well before 4s.
+            rule.mainClock.advanceTimeBy(2_000)
+            rule.waitForIdle()
+            assertTrue(
+                "Zoom toast should dismiss promptly after zoom changes stop",
+                rule.onAllNodesWithText("Interface zoom: 130%").fetchSemanticsNodes().isEmpty(),
+            )
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
     }
 }

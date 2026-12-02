@@ -3,22 +3,29 @@
 
 package com.droid.wayfinder.qa
 
+import android.app.DownloadManager
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.data.ConnectConfig
 import com.droid.wayfinder.data.Protocol
@@ -26,15 +33,18 @@ import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.Dialog
 import com.droid.wayfinder.ui.UiEvent
+import com.droid.wayfinder.ui.paletteCommands
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -196,6 +206,216 @@ class DialogsUiTest {
         assertNull(h.s.dialog)
     }
 
+    @Test fun propertiesDialogShowsMediaMetadataForAudioFile() {
+        launch {
+            val dir = File(root, "media").apply { mkdirs() }
+            val sampleRate = 48_000
+            val channels = 2
+            val bitsPerSample = 16
+            val byteRate = sampleRate * channels * (bitsPerSample / 8)
+            val dataSize = byteRate * 2 // 2 seconds
+            val buf = java.nio.ByteBuffer.allocate(44 + dataSize).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            buf.put("RIFF".toByteArray(Charsets.US_ASCII))
+            buf.putInt(36 + dataSize)
+            buf.put("WAVE".toByteArray(Charsets.US_ASCII))
+            buf.put("fmt ".toByteArray(Charsets.US_ASCII))
+            buf.putInt(16)
+            buf.putShort(1)
+            buf.putShort(channels.toShort())
+            buf.putInt(sampleRate)
+            buf.putInt(byteRate)
+            buf.putShort((channels * (bitsPerSample / 8)).toShort())
+            buf.putShort(bitsPerSample.toShort())
+            buf.put("data".toByteArray(Charsets.US_ASCII))
+            buf.putInt(dataSize)
+            File(dir, "clip.wav").writeBytes(buf.array())
+            navigate(pathOf("media")); select("media/clip.wav")
+        }
+        h.vm.showProperties()
+        h.until(what = "media info") { (h.s.dialog as? Dialog.Properties)?.mediaInfo != null }; idle()
+        rule.onNodeWithText("Media").assertExists()
+        rule.onNodeWithText("WAV").assertExists()
+        rule.onNodeWithText("PCM").assertExists()
+        rule.onNodeWithText("2 (Stereo)").assertExists()
+        rule.onNodeWithText("48 kHz").assertExists()
+        rule.onNodeWithText("16-bit").assertExists()
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
+    @Test fun propertiesDialogShowsNonEmptyExifMetadataForImageFile() {
+        launch {
+            val dir = File(root, "photos").apply { mkdirs() }
+            val jpeg = File(dir, "shot.jpg")
+            // Valid 1x1 JPEG via Bitmap.compress so ExifInterface can write standard APP1 EXIF tags.
+            val bmp = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+            jpeg.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+            bmp.recycle()
+            androidx.exifinterface.media.ExifInterface(jpeg).apply {
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MAKE, "Google")
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_MODEL, "Pixel 9")
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER, "1.8")
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME, "0.004")
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, "100")
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, "68/10")
+                setAttribute(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, "24")
+                saveAttributes()
+            }
+            navigate(pathOf("photos")); select("photos/shot.jpg")
+        }
+        h.vm.showProperties()
+        h.until(what = "image exif") { (h.s.dialog as? Dialog.Properties)?.imageInfo != null }; idle()
+        rule.onNodeWithText("Image & EXIF").assertExists()
+        rule.onNodeWithText("Google Pixel 9").assertExists()
+        rule.onNodeWithText("f/1.8").assertExists()
+        rule.onNodeWithText("1/250 s").assertExists()
+        rule.onNodeWithText("ISO 100").assertExists()
+        rule.onNodeWithText("6.8 mm (24 mm equiv.)").assertExists()
+        // Empty EXIF fields must not be shown.
+        rule.onNodeWithText("Artist").assertDoesNotExist()
+        rule.onNodeWithText("Copyright").assertDoesNotExist()
+        rule.onNodeWithText("Location").assertDoesNotExist()
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
+    @Test fun propertiesDialogAlignsLabelsUniformlyAndKeeps48dpCopyTargets() {
+        launch {
+            file("docs/sample.bin", "payload")
+            navigate(pathOf("docs")); select("docs/sample.bin")
+        }
+        val entry = h.s.active.entries.single { it.name == "sample.bin" }
+        val sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                bytes = 7L,
+                checksums = com.droid.wayfinder.data.Checksums(sha256 = sha, crc32 = "352441c2"),
+                imageInfo = com.droid.wayfinder.data.ImageInfo(
+                    exposureBias = "+0.3 EV",
+                    whiteBalance = "Auto",
+                    location = "37.42200° N, 122.08400° W",
+                ),
+            ),
+        ); idle()
+
+        // Non-copyable rows use a fixed label column width so values share the exact same left X.
+        val sizeValBounds = rule.onNodeWithText("7 B (7 bytes)").fetchSemanticsNode().boundsInRoot
+        val wbValBounds = rule.onNodeWithText("Auto").fetchSemanticsNode().boundsInRoot
+        val ebValBounds = rule.onNodeWithText("+0.3 EV").fetchSemanticsNode().boundsInRoot
+        assertEquals(sizeValBounds.left, wbValBounds.left, 1f)
+        assertEquals(sizeValBounds.left, ebValBounds.left, 1f)
+
+        // Section headers expose TalkBack heading semantics; mono values force TextDirection.Ltr.
+        for (headingText in listOf("Image & EXIF", "Checksums")) {
+            val headingNode = rule.onNodeWithText(headingText).fetchSemanticsNode()
+            assertTrue(
+                "Expected $headingText to expose SemanticsProperties.Heading",
+                androidx.compose.ui.semantics.SemanticsProperties.Heading in headingNode.config,
+            )
+        }
+        val monoLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        val fetched = rule.onNodeWithText("+0.3 EV").fetchSemanticsNode()
+            .config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)
+            ?.action?.invoke(monoLayouts)
+        assertEquals(true, fetched)
+        assertEquals(
+            androidx.compose.ui.text.style.TextDirection.Ltr,
+            monoLayouts.single().layoutInput.style.textDirection,
+        )
+
+        // Copyable rows and section headers preserve >= 48dp touch targets and emit CopyText.
+        for (desc in listOf("Copy Path", "Copy Location", "Copy SHA-256", "Copy CRC32", "Copy EXIF info")) {
+            rule.onNodeWithContentDescription(desc)
+                .assertWidthIsAtLeast(48.dp)
+                .assertHeightIsAtLeast(48.dp)
+        }
+        rule.onNodeWithContentDescription("Copy SHA-256").performClick(); idle()
+        val copied = h.events.filterIsInstance<UiEvent.CopyText>().last()
+        assertEquals("SHA-256", copied.what)
+        assertEquals(sha, copied.text)
+
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
+    @Test fun propertiesDialogDisplaysApkMetadataAndSigningCertificate() {
+        launch {
+            file("apps/sample.apk", "not-a-real-apk")
+            navigate(pathOf("apps")); select("apps/sample.apk")
+        }
+        // Corrupt/non-APK file degrades gracefully without crashing.
+        h.vm.showProperties()
+        h.until(what = "apk unavailable") {
+            val p = h.s.dialog as? Dialog.Properties
+            p != null && !p.apkLoading && p.apkError != null
+        }; idle()
+        rule.onNodeWithText("Android Package").assertExists()
+        rule.onNodeWithText("APK metadata unavailable").assertExists()
+
+        // Populated ApkInfo renders package, SDKs, ABIs, signing cert SHA-256, and signer subject.
+        val entry = h.s.active.entries.single { it.name == "sample.apk" }
+        val certSha = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                apkInfo = com.droid.wayfinder.data.ApkInfo(
+                    appName = "Sample App",
+                    packageName = "com.example.sample",
+                    versionName = "2.1.0",
+                    versionCode = 42L,
+                    minSdk = 30,
+                    targetSdk = 36,
+                    supportedAbis = listOf("arm64-v8a", "x86_64"),
+                    zipInspected = true,
+                    certificates = listOf(com.droid.wayfinder.data.ApkCertificateInfo(certSha, "CN=Sample Dev")),
+                    signatureStatus = com.droid.wayfinder.data.ApkSignatureStatus.Verified,
+                ),
+            ),
+        ); idle()
+        rule.onNodeWithText("Android Package").assertExists()
+        assertTrue(
+            androidx.compose.ui.semantics.SemanticsProperties.Heading in
+                rule.onNodeWithText("Android Package").fetchSemanticsNode().config,
+        )
+        rule.onNodeWithText("Sample App").assertExists()
+        rule.onNodeWithText("com.example.sample").assertExists()
+        rule.onNodeWithText("2.1.0 (42)").assertExists()
+        rule.onNodeWithText("API 36 (Android 16)").assertExists()
+        rule.onNodeWithText("API 30 (Android 11)").assertExists()
+        rule.onNodeWithText("arm64-v8a, x86_64").assertExists()
+        rule.onNodeWithText("Cert SHA-256").assertExists()
+        rule.onNodeWithText(certSha).assertExists()
+        rule.onNodeWithText("CN=Sample Dev").assertExists()
+        rule.onNodeWithContentDescription("Copy Signer").performScrollTo().performClick(); idle()
+        val copiedSigner = h.events.filterIsInstance<UiEvent.CopyText>().last()
+        assertEquals("Signer", copiedSigner.what)
+        assertEquals("CN=Sample Dev", copiedSigner.text)
+        rule.onNodeWithText("Unsigned or unverified").assertDoesNotExist()
+        rule.onNodeWithText("Legacy v1 (JAR only)").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Copy APK info").performScrollTo().performClick(); idle()
+        val copied = h.events.filterIsInstance<UiEvent.CopyText>().last()
+        assertEquals("Android Package", copied.what)
+        assertTrue(copied.text.contains("Package: com.example.sample"))
+        assertTrue(copied.text.contains("Cert SHA-256: $certSha"))
+
+        // Legacy v1 JAR-only signed APK surfaces the explicit warning row alongside certificate info.
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                apkInfo = com.droid.wayfinder.data.ApkInfo(
+                    packageName = "com.example.legacy",
+                    targetSdk = 28,
+                    certificates = listOf(com.droid.wayfinder.data.ApkCertificateInfo(certSha, "CN=Legacy Dev")),
+                    signatureStatus = com.droid.wayfinder.data.ApkSignatureStatus.LegacyV1JarOnly,
+                ),
+            ),
+        ); idle()
+        rule.onNodeWithText("Legacy v1 (JAR only)").assertExists()
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
     @Test fun pickerBannerEnablesSelectOnlyForAcceptedFiles() {
         launch(mapOf(BrowserViewModel.EXTRA_PICKER to true, BrowserViewModel.EXTRA_PICKER_MIME to arrayOf("text/plain"))) {
             file("pk/a.txt"); file("pk/b.zip"); navigate(pathOf("pk"))
@@ -207,5 +427,112 @@ class DialogsUiTest {
         h.select("pk/a.txt"); idle()
         rule.onNodeWithText("Select File").assertIsEnabled().performClick(); idle()
         assertEquals(listOf(h.pathOf("pk/a.txt")), h.events.filterIsInstance<UiEvent.PickResult>().single().paths)
+    }
+
+    @Test fun defaultHandlerDialogClarifiesSystemPickerAndTriggersViewDownloads() {
+        launch { }
+        val shadowActivity = shadowOf(rule.activity)
+        while (shadowActivity.nextStartedActivity != null) { /* clear any launch intents */ }
+
+        // Open via Command Palette command to verify keyboard-accessible entry point as well.
+        val paletteCmd = paletteCommands(h.vm, h.s).single { it.name == "Default file handler…" }
+        assertFalse(paletteCmd.description.contains("file picking", ignoreCase = true))
+        paletteCmd.action()
+        idle()
+        assertEquals(Dialog.DefaultHandler, h.s.dialog)
+
+        // Renders default-eligible actions and clarified system File Picker note (no "Save As" takeover claim).
+        rule.onNodeWithText("Make Wayfinder your default file handler?").assertIsDisplayed()
+        rule.onNodeWithText("Actions Wayfinder can handle by default").assertIsDisplayed()
+        rule.onNodeWithText("Folders & Downloads", substring = true).assertExists()
+        rule.onNodeWithText("Archives (.zip, .tar.gz, .tgz, .tar)", substring = true).assertExists()
+        rule.onNodeWithText("Android reserves default Open and Save As file picker prompts for the system Files app", substring = true).assertExists()
+        rule.onNodeWithText("left sidebar", substring = true).assertExists()
+        rule.onNodeWithText("Attach or save files when prompted by browsers", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("separately for each action and format", substring = true).assertExists()
+        rule.onNodeWithText("first time you open one from another app", substring = true).assertExists()
+
+        // On wide viewports, all three buttons align on a single horizontal row from left to right.
+        val wideNotNow = rule.onNodeWithText("Not now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val wideTestPrompt = rule.onNodeWithText("Test Open-With Prompt").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val wideAppSettings = rule.onNodeWithText("App Default Settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(wideNotNow.center.y, wideTestPrompt.center.y, 4f * rule.density.density)
+        assertEquals(wideTestPrompt.center.y, wideAppSettings.center.y, 4f * rule.density.density)
+        assertTrue(wideNotNow.right < wideTestPrompt.left)
+        assertTrue(wideTestPrompt.right < wideAppSettings.left)
+
+        // "Not now" dismisses cleanly without launching any external intent.
+        rule.onNodeWithText("Not now").performClick()
+        idle()
+        assertNull(h.s.dialog)
+        assertNull(shadowActivity.nextStartedActivity)
+
+        // "Test Open-With Prompt" fires DownloadManager.ACTION_VIEW_DOWNLOADS and dismisses the dialog.
+        h.vm.showDialog(Dialog.DefaultHandler)
+        idle()
+        rule.onNodeWithText("Test Open-With Prompt").performClick()
+        idle()
+        assertNull(h.s.dialog)
+        val started = shadowActivity.nextStartedActivity
+        assertNotNull(started)
+        assertEquals(DownloadManager.ACTION_VIEW_DOWNLOADS, started.action)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-port-xhdpi")
+    fun defaultHandlerDialogButtonsStackCleanlyWithoutVerticalWrappingInCompactPortrait() {
+        launch { }
+        val shadowActivity = shadowOf(rule.activity)
+        while (shadowActivity.nextStartedActivity != null) { /* clear any launch intents */ }
+
+        h.vm.showDialog(Dialog.DefaultHandler)
+        idle()
+
+        val densityPx = rule.density.density
+        val appSettingsBounds = rule.onNodeWithText("App Default Settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val testPromptBounds = rule.onNodeWithText("Test Open-With Prompt").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val notNowBounds = rule.onNodeWithText("Not now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        // None of the buttons may squish into a multi-line vertical strip or overlap each other.
+        for ((label, rect) in listOf(
+            "App Default Settings" to appSettingsBounds,
+            "Test Open-With Prompt" to testPromptBounds,
+            "Not now" to notNowBounds,
+        )) {
+            assertTrue("$label width (${rect.width / densityPx}dp) should stay wide enough for a single-line label", rect.width >= 80f * densityPx)
+            assertTrue("$label height (${rect.height / densityPx}dp) should stay single-line (<= 64dp)", rect.height <= 64f * densityPx)
+        }
+        assertFalse("App Default Settings and Test Open-With Prompt must not overlap", appSettingsBounds.overlaps(testPromptBounds))
+        assertFalse("Test Open-With Prompt and Not now must not overlap", testPromptBounds.overlaps(notNowBounds))
+        assertFalse("App Default Settings and Not now must not overlap", appSettingsBounds.overlaps(notNowBounds))
+        assertTrue("Primary button sits above secondary button in stacked compact layout", appSettingsBounds.top < testPromptBounds.top)
+        assertTrue("Secondary button sits above dismiss button in stacked compact layout", testPromptBounds.top < notNowBounds.top)
+
+        // Clicking "App Default Settings" opens application details settings and dismisses the dialog.
+        rule.onNodeWithText("App Default Settings").performClick()
+        idle()
+        assertNull(h.s.dialog)
+        val started = shadowActivity.nextStartedActivity
+        assertNotNull(started)
+        assertEquals(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, started.action)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w890dp-h412dp-land-xhdpi")
+    fun defaultHandlerDialogExpandsToSingleRowFooterInPhoneLandscape() {
+        launch { }
+        h.vm.showDialog(Dialog.DefaultHandler)
+        idle()
+
+        val densityPx = rule.density.density
+        rule.onNodeWithText("Actions Wayfinder can handle by default").assertIsDisplayed()
+        val notNowBounds = rule.onNodeWithText("Not now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val testPromptBounds = rule.onNodeWithText("Test Open-With Prompt").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val appSettingsBounds = rule.onNodeWithText("App Default Settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        assertEquals(notNowBounds.center.y, testPromptBounds.center.y, 4f * densityPx)
+        assertEquals(testPromptBounds.center.y, appSettingsBounds.center.y, 4f * densityPx)
+        assertTrue(notNowBounds.right < testPromptBounds.left)
+        assertTrue(testPromptBounds.right < appSettingsBounds.left)
     }
 }

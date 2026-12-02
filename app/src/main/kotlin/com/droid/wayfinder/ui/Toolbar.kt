@@ -5,8 +5,12 @@ package com.droid.wayfinder.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -35,15 +41,23 @@ import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.ViewHeadline
 import androidx.compose.material.icons.outlined.SwapVert
@@ -54,8 +68,10 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonColors
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,31 +96,77 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
+import androidx.compose.material.icons.automirrored.outlined.KeyboardTab
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.droid.wayfinder.R
+import com.droid.wayfinder.data.AddressSuggestion
+import com.droid.wayfinder.data.DirectoryIndex
+import com.droid.wayfinder.data.DirectorySource
+import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.ModifiedRange
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchCategory
 import com.droid.wayfinder.data.SearchScope
+import com.droid.wayfinder.data.SelectionToolbarState
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
+import com.droid.wayfinder.data.computeAddressInlineHint
+import com.droid.wayfinder.data.sanitizeAddressDisplay
+import com.droid.wayfinder.data.selectionToolbarState
 
 @Composable
 fun Toolbar(
@@ -116,50 +178,123 @@ fun Toolbar(
     val tab = s.active
     val focusManager = LocalFocusManager.current
     var compactSearchOpen by remember { mutableStateOf(false) }
+    var searchFocusPending by remember { mutableStateOf(false) }
+    var searchFieldFocused by remember { mutableStateOf(false) }
+    var lastHandledFocusSearch by remember { mutableStateOf(s.focusSearch) }
     BoxWithConstraints(Modifier.fillMaxWidth().background(cs.surfaceContainerLow)) {
         val wide = maxWidth
         val isCompact = wide < 600.dp
         val isNarrowCompact = wide < 480.dp
-        LaunchedEffect(s.focusSearch, isCompact) {
-            if (isCompact && s.focusSearch > 0) compactSearchOpen = true
+        LaunchedEffect(s.focusSearch) {
+            if (s.focusSearch > lastHandledFocusSearch) {
+                lastHandledFocusSearch = s.focusSearch
+                if (s.addressEditing) vm.setAddressEditing(false)
+                searchFocusPending = true
+                if (isCompact) compactSearchOpen = true
+            }
+        }
+        LaunchedEffect(s.addressEditing) {
+            if (s.addressEditing) {
+                searchFocusPending = false
+                compactSearchOpen = false
+            }
         }
         LaunchedEffect(isCompact) {
             if (!isCompact && compactSearchOpen) compactSearchOpen = false
         }
-        val showExpandedCompactSearch = isCompact && (compactSearchOpen || tab.query.isNotEmpty())
-        BackHandler(enabled = showExpandedCompactSearch) {
-            vm.setQuery("")
-            focusManager.clearFocus()
-            compactSearchOpen = false
-        }
+        val showExpandedCompactAddress = isCompact && s.addressEditing
+        val showExpandedCompactSearch = isCompact && !s.addressEditing && (compactSearchOpen || tab.query.isNotEmpty())
         val iconBtnColors = IconButtonDefaults.iconButtonColors(
             contentColor = cs.onSurfaceVariant,
             disabledContentColor = cs.onSurface.copy(alpha = 0.38f),
         )
+        val selectedEntries = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, tab.selection, s.showHidden) {
+            if (tab.selection.isEmpty()) emptyList()
+            else tab.visible(s.showHidden).filter { it.path in tab.selection }
+        }
+        val showRecentsFilterRow = tab.query.isBlank() && tab.path == FsPath.RECENTS_ROOT && !showExpandedCompactAddress
+        val hasSubFilterRow = tab.query.isNotBlank() || showRecentsFilterRow
+        val tabInTrash = remember(tab.path) { vm.isInTrash(tab.path) }
+        val selectionActions = remember(tab.path, selectedEntries, tabInTrash) {
+            selectionToolbarState(tab.path, selectedEntries, inTrash = tabInTrash)
+        }
+        val inputTakesPrecedence = s.addressEditing || searchFocusPending || searchFieldFocused || tab.query.isNotEmpty() || showExpandedCompactSearch
+        val showCompactSelectionMode = wide <= 960.dp && selectionActions.showToolbarActions && !inputTakesPrecedence
+        BackHandler(enabled = s.addressEditing) {
+            vm.setAddressEditing(false)
+            vm.setTextFocus(false)
+            focusManager.clearFocus()
+        }
+        BackHandler(enabled = showExpandedCompactSearch && !showCompactSelectionMode) {
+            vm.setQuery("")
+            focusManager.clearFocus()
+            compactSearchOpen = false
+            searchFocusPending = false
+        }
+        BackHandler(enabled = showCompactSelectionMode) {
+            vm.clearSelection()
+        }
         Column(Modifier.fillMaxWidth()) {
+        if (showCompactSelectionMode) {
+            CompactSelectionBar(vm, s, selectedEntries, selectionActions, wide, hasSubFilterRow)
+        } else {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (showExpandedCompactSearch) {
-                IconButton(
-                    {
-                        vm.setQuery("")
-                        focusManager.clearFocus()
-                        compactSearchOpen = false
-                    },
-                    Modifier.size(40.dp),
-                    colors = iconBtnColors,
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_close_search))
+            if (showExpandedCompactAddress) {
+                ActionTooltip(stringResource(R.string.action_close_address)) {
+                    IconButton(
+                        {
+                            vm.setAddressEditing(false)
+                            vm.setTextFocus(false)
+                            focusManager.clearFocus()
+                        },
+                        Modifier.size(48.dp).focusRing(CircleShape),
+                        colors = iconBtnColors,
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_close_address))
+                    }
+                }
+                PathBar(vm, s, Modifier.weight(1f))
+                OverflowMenu(
+                    vm = vm,
+                    s = s,
+                    showViewItems = true,
+                    showSortItems = true,
+                    hasDesktopCaption = hasDesktopCaption,
+                    isCompactViewport = true,
+                    showCompactNavItems = isNarrowCompact,
+                    hasSubFilterRow = hasSubFilterRow,
+                )
+            } else if (showExpandedCompactSearch) {
+                ActionTooltip(stringResource(R.string.action_close_search)) {
+                    IconButton(
+                        {
+                            vm.setQuery("")
+                            focusManager.clearFocus()
+                            compactSearchOpen = false
+                            searchFocusPending = false
+                        },
+                        Modifier.size(48.dp).focusRing(CircleShape),
+                        colors = iconBtnColors,
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_close_search))
+                    }
                 }
                 SearchField(
                     vm = vm,
                     s = s,
                     modifier = Modifier.weight(1f),
                     autoFocusOnMount = compactSearchOpen,
-                    onEscapeCollapse = { compactSearchOpen = false },
+                    focusRequested = searchFocusPending,
+                    onFocusChange = { searchFieldFocused = it },
+                    onFocusRequestConsumed = { searchFocusPending = false },
+                    onEscapeCollapse = {
+                        compactSearchOpen = false
+                        searchFocusPending = false
+                    },
                 )
                 OverflowMenu(
                     vm = vm,
@@ -169,64 +304,106 @@ fun Toolbar(
                     hasDesktopCaption = hasDesktopCaption,
                     isCompactViewport = true,
                     showCompactNavItems = isNarrowCompact,
+                    hasSubFilterRow = hasSubFilterRow,
                 )
             } else {
                 if (isCompact) {
-                    IconButton(
-                        { vm.toggleCompactSidebar() },
-                        Modifier.size(40.dp),
-                        colors = iconBtnColors,
-                    ) {
-                        Icon(Icons.Outlined.Menu, stringResource(R.string.nav_open_sidebar))
+                    ActionTooltip(stringResource(R.string.nav_open_sidebar)) {
+                        IconButton(
+                            { vm.toggleCompactSidebar() },
+                            Modifier.size(48.dp).focusRing(CircleShape),
+                            colors = iconBtnColors,
+                        ) {
+                            Icon(Icons.Outlined.Menu, stringResource(R.string.nav_open_sidebar))
+                        }
                     }
                 }
-                NavButton(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.toolbar_back), tab.canGoBack) { vm.back() }
+                NavButton(
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    tooltip = stringResource(R.string.tooltip_back),
+                    contentDesc = stringResource(R.string.action_back),
+                    enabled = tab.canGoBack,
+                ) { vm.back() }
                 if (!isNarrowCompact) {
-                    NavButton(Icons.AutoMirrored.Outlined.ArrowForward, stringResource(R.string.toolbar_forward), tab.canGoForward) { vm.forward() }
+                    NavButton(
+                        icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                        tooltip = stringResource(R.string.tooltip_forward),
+                        contentDesc = stringResource(R.string.palette_forward),
+                        enabled = tab.canGoForward,
+                    ) { vm.forward() }
                 }
-                NavButton(Icons.Outlined.ArrowUpward, stringResource(R.string.toolbar_up), FsPath.parent(tab.path) != null) { vm.up() }
+                NavButton(
+                    icon = Icons.Outlined.ArrowUpward,
+                    tooltip = stringResource(R.string.tooltip_up),
+                    contentDesc = stringResource(R.string.action_up),
+                    enabled = FsPath.parent(tab.path) != null,
+                ) { vm.up() }
                 PathBar(vm, s, Modifier.weight(1f))
                 if (!isNarrowCompact) {
-                    IconButton({ vm.refresh() }, Modifier.size(40.dp), colors = iconBtnColors) {
-                        Icon(Icons.Outlined.Refresh, if (s.dualPane) stringResource(R.string.toolbar_refresh_ctrl_r) else stringResource(R.string.toolbar_refresh_f5))
+                    val refreshTooltip = stringResource(if (s.dualPane) R.string.tooltip_refresh_ctrl_r else R.string.tooltip_refresh_f5)
+                    val refreshDesc = stringResource(R.string.action_refresh)
+                    ActionTooltip(refreshTooltip) {
+                        IconButton({ vm.refresh() }, Modifier.size(48.dp).focusRing(CircleShape), colors = iconBtnColors) {
+                            Icon(Icons.Outlined.Refresh, refreshDesc)
+                        }
                     }
                 }
-                if (wide > 560.dp) {
-                    IconButton({ vm.undo() }, Modifier.size(40.dp), enabled = s.canUndo, colors = iconBtnColors) {
-                        Icon(Icons.AutoMirrored.Outlined.Undo, stringResource(R.string.toolbar_undo))
+                if (wide > 1120.dp) {
+                    ActionTooltip(stringResource(R.string.tooltip_undo)) {
+                        IconButton({ vm.undo() }, Modifier.size(48.dp).focusRing(CircleShape), enabled = s.canUndo, colors = iconBtnColors) {
+                            Icon(Icons.AutoMirrored.Outlined.Undo, stringResource(R.string.action_undo))
+                        }
                     }
-                    IconButton({ vm.redo() }, Modifier.size(40.dp), enabled = s.canRedo, colors = iconBtnColors) {
-                        Icon(Icons.AutoMirrored.Outlined.Redo, stringResource(R.string.toolbar_redo))
+                    ActionTooltip(stringResource(R.string.tooltip_redo)) {
+                        IconButton({ vm.redo() }, Modifier.size(48.dp).focusRing(CircleShape), enabled = s.canRedo, colors = iconBtnColors) {
+                            Icon(Icons.AutoMirrored.Outlined.Redo, stringResource(R.string.action_redo))
+                        }
                     }
                 }
                 if (isCompact) {
-                    IconButton(
-                        {
-                            compactSearchOpen = true
-                            vm.requestSearchFocus()
-                        },
-                        Modifier.size(40.dp),
-                        colors = iconBtnColors,
-                    ) {
-                        Icon(Icons.Outlined.Search, stringResource(R.string.search_placeholder))
+                    ActionTooltip(stringResource(R.string.search_placeholder)) {
+                        IconButton(
+                            {
+                                compactSearchOpen = true
+                                vm.requestSearchFocus()
+                            },
+                            Modifier.size(48.dp).focusRing(CircleShape),
+                            colors = iconBtnColors,
+                        ) {
+                            Icon(Icons.Outlined.Search, stringResource(R.string.search_placeholder))
+                        }
                     }
                 } else {
-                    SearchField(vm, s, Modifier.width(if (wide > 960.dp) 260.dp else if (wide > 720.dp) 190.dp else 140.dp))
+                    SearchField(
+                        vm = vm,
+                        s = s,
+                        modifier = Modifier.width(if (wide > 1160.dp) 260.dp else if (wide > 1000.dp) 200.dp else 176.dp),
+                        focusRequested = searchFocusPending,
+                        onFocusChange = { searchFieldFocused = it },
+                        onFocusRequestConsumed = { searchFocusPending = false },
+                        onEscapeCollapse = { searchFocusPending = false },
+                    )
                 }
-                if (wide > 640.dp) ViewToggle(vm, tab.viewMode, s.dualPane)
+                if (wide > 960.dp) {
+                    if (selectionActions.showToolbarActions) SelectionActions(vm, selectionActions)
+                    else ViewToggle(vm, tab.viewMode, s.dualPane)
+                }
                 if (wide > 760.dp) SortButton(vm, s)
                 OverflowMenu(
                     vm = vm,
                     s = s,
-                    showViewItems = wide <= 640.dp,
+                    showViewItems = wide <= 960.dp || selectionActions.showToolbarActions,
                     showSortItems = wide <= 760.dp,
                     hasDesktopCaption = hasDesktopCaption,
                     isCompactViewport = isCompact,
                     showCompactNavItems = isNarrowCompact,
+                    hasSubFilterRow = hasSubFilterRow,
                 )
             }
         }
+        }
         if (tab.query.isNotBlank()) SearchFilterRow(vm, tab)
+        else if (showRecentsFilterRow) RecentsFilterRow(vm, tab, wide)
         }
         if (tab.loading || tab.searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomStart))
@@ -235,56 +412,200 @@ fun Toolbar(
 }
 
 @Composable
-private fun NavButton(icon: ImageVector, desc: String, enabled: Boolean, onClick: () -> Unit) {
-    FilledTonalIconButton(onClick, Modifier.size(40.dp), enabled = enabled) { Icon(icon, desc, Modifier.size(20.dp)) }
+private fun NavButton(icon: ImageVector, tooltip: String, contentDesc: String, enabled: Boolean, onClick: () -> Unit) {
+    ActionTooltip(tooltip) {
+        FilledTonalIconButton(onClick, Modifier.size(48.dp).focusRing(CircleShape), enabled = enabled) { Icon(icon, contentDesc, Modifier.size(20.dp)) }
+    }
 }
 
-internal fun resolveAddress(input: String, s: AppState? = null, extraRootLabels: Map<String, String> = emptyMap()): String? {
+private fun sanitizeLocalResolvedAddress(raw: String): String? {
+    val slashNormalized = raw.replace('\\', '/')
+    val zipParts = FsPath.zipSplit(slashNormalized)
+    if (zipParts != null) {
+        val (archive, inner) = zipParts
+        val archSegs = archive.split('/').filter { it.isNotEmpty() }
+        if (archSegs.isEmpty() || archSegs.size > FsPath.MAX_DEPTH ||
+            archSegs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+        ) {
+            return null
+        }
+        val cleanArchive = "/" + archSegs.joinToString("/")
+        if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, cleanArchive) }) return null
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(cleanArchive)) return null
+        if (inner.isEmpty()) return "$cleanArchive!"
+        val innerSegs = inner.split('/').filter { it.isNotEmpty() }
+        if (innerSegs.size > FsPath.MAX_DEPTH ||
+            innerSegs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+        ) {
+            return null
+        }
+        return "$cleanArchive!/${innerSegs.joinToString("/")}"
+    }
+    val segs = slashNormalized.split('/').filter { it.isNotEmpty() }
+    if (segs.isEmpty() || segs.size > FsPath.MAX_DEPTH ||
+        segs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+    ) {
+        return null
+    }
+    val clean = "/" + segs.joinToString("/")
+    if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, clean) }) return null
+    if (DirectoryIndex.hasRestrictedAndroidAppSegment(clean)) return null
+    return clean
+}
+
+internal fun resolveAddress(
+    input: String,
+    s: AppState? = null,
+    allowPrimaryRelativeFallback: Boolean = true,
+): String? {
     val t = input.trim()
-    if (t.isEmpty()) return null
+    if (t.isEmpty() || t.length > DirectoryIndex.MAX_PATH_CHARS) return null
+    if (t.any { it == '\u0000' || it < ' ' || it == '\u007f' }) return null
     when {
-        t.startsWith("/") -> return FsPath.normalize(t)
+        t.startsWith("//") && t.substring(2).substringBefore('/').substringBefore('\\').let {
+            it.isNotEmpty() && it != "." && it != ".."
+        } -> return null
+        t.startsWith("/") -> return sanitizeLocalResolvedAddress(t)
+        t == "~" || t.startsWith("~/") || t.startsWith("~\\") -> {
+            val primaryRoot = s?.primaryRootPath ?: return null
+            val rawSub = if (t.length > 1) t.substring(2).replace('\\', '/').trim('/') else ""
+            if (rawSub.isEmpty()) return sanitizeLocalResolvedAddress(primaryRoot)
+            val subSegs = rawSub.split('/').filter { it.isNotEmpty() }
+            return if (subSegs.isNotEmpty() && subSegs.size <= FsPath.MAX_DEPTH &&
+                subSegs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                sanitizeLocalResolvedAddress("$primaryRoot/${subSegs.joinToString("/")}")
+            } else null
+        }
         t.equals("trash", true) || t == "回收站" -> return FsPath.TRASH_ROOT
         t.equals("network", true) || t == "网络" -> return FsPath.SMB_ROOT
         t.equals("recents", true) || t == "最近" || t == "最近使用" || t == FsPath.RECENTS_ROOT -> return FsPath.RECENTS_ROOT
         t.equals("starred", true) || t == "已加星标" || t == "标星" || t == FsPath.STARRED_ROOT -> return FsPath.STARRED_ROOT
         t.startsWith(FsPath.TAG_PREFIX) && FsPath.tagOf(t) != null -> return t
-        FsPath.isDoc(t) || FsPath.isPhone(t) || FsPath.isOneDrive(t) -> return FsPath.normalize(t)
+        FsPath.isPhone(t) -> {
+            val sub = t.removePrefix(FsPath.PHONE_ROOT).trim('/')
+            if (sub.isEmpty()) return FsPath.PHONE_ROOT
+            val segs = sub.split('/').filter { it.isNotEmpty() }
+            return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                "${FsPath.PHONE_ROOT}${segs.joinToString("/")}"
+            } else null
+        }
+        FsPath.isOneDrive(t) -> {
+            val rest = t.removePrefix("onedrive://").trim('/')
+            val segs = rest.split('/').filter { it.isNotEmpty() }
+            return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                "onedrive://${segs.joinToString("/")}"
+            } else null
+        }
+        FsPath.isDropbox(t) -> {
+            val rest = t.removePrefix("dropbox://").trim('/')
+            val segs = rest.split('/').filter { it.isNotEmpty() }
+            return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                "dropbox://${segs.joinToString("/")}"
+            } else null
+        }
+        FsPath.isDoc(t) -> {
+            val rest = t.removePrefix("doc://").trimEnd('/')
+            if (rest.isEmpty() || rest.contains('\\')) return null
+            val rawSegs = rest.split('/')
+            return if (rawSegs.size <= FsPath.MAX_DEPTH && rawSegs.none { it == "." || it == ".." || it == ".Wayfinder-Trash" }) {
+                "doc://$rest"
+            } else null
+        }
     }
     val phonePrefixLen = when {
-        t.equals("phone", ignoreCase = true) || t.startsWith("phone/", ignoreCase = true) -> 5
-        t == "手机" || t.startsWith("手机/") -> 2
+        t.equals("phone", ignoreCase = true) || t.startsWith("phone/", ignoreCase = true) || t.startsWith("phone\\", ignoreCase = true) -> 5
+        t == "手机" || t.startsWith("手机/") || t.startsWith("手机\\") -> 2
         else -> -1
     }
     if (phonePrefixLen > 0) {
-        val sub = if (t.length > phonePrefixLen) t.substring(phonePrefixLen + 1).trim('/') else ""
+        val rawSub = if (t.length > phonePrefixLen) t.substring(phonePrefixLen + 1).replace('\\', '/').trim('/') else ""
+        val subSegs = if (rawSub.isEmpty()) emptyList() else rawSub.split('/').filter { it.isNotEmpty() }
+        if (rawSub.isNotEmpty() && (
+                subSegs.isEmpty() || subSegs.size > FsPath.MAX_DEPTH ||
+                    subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                )
+        ) {
+            return null
+        }
+        val cleanSub = subSegs.joinToString("/")
         val phoneRoot = s?.pairedPhone?.takeIf { it.isMounted && it.path != FsPath.PHONE_ROOT }?.path
         return when {
-            phoneRoot != null && FsPath.isDoc(phoneRoot) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(phoneRoot, sub)
-            phoneRoot != null -> if (sub.isEmpty()) FsPath.normalize(phoneRoot) else FsPath.normalize("$phoneRoot/$sub")
-            sub.isEmpty() -> FsPath.PHONE_ROOT
-            else -> FsPath.normalize("${FsPath.PHONE_ROOT}$sub")
+            phoneRoot != null && FsPath.isDoc(phoneRoot) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(phoneRoot, cleanSub)
+            phoneRoot != null -> {
+                val cand = if (cleanSub.isEmpty()) FsPath.normalize(phoneRoot) else FsPath.normalize("$phoneRoot/$cleanSub")
+                if (FsPath.isLocal(cand)) sanitizeLocalResolvedAddress(cand) else cand
+            }
+            cleanSub.isEmpty() -> FsPath.PHONE_ROOT
+            else -> FsPath.normalize("${FsPath.PHONE_ROOT}$cleanSub")
         }
     }
-    val combinedLabels = if (s != null) s.rootLabels + extraRootLabels else extraRootLabels
-    if (combinedLabels.isNotEmpty()) {
-        val match = combinedLabels.entries
+    if (s != null) {
+        val normalizedSlashes = canonicalizeLocalizedRootPrefix(t.replace('\\', '/'))
+        val match = s.rootLabels.entries
             .sortedByDescending { it.value.length }
             .firstOrNull { (_, label) ->
-                label.isNotBlank() && (t.equals(label, ignoreCase = true) || t.startsWith("$label/", ignoreCase = true))
+                label.isNotBlank() && (
+                    normalizedSlashes.equals(label, ignoreCase = true) ||
+                        normalizedSlashes.startsWith("$label/", ignoreCase = true)
+                    )
             }
         if (match != null) {
             val (rootPath, label) = match
-            val sub = if (t.length > label.length) t.substring(label.length + 1).trim('/') else ""
+            val rawSub = if (normalizedSlashes.length > label.length) normalizedSlashes.substring(label.length + 1).trim('/') else ""
+            val subSegs = if (rawSub.isEmpty()) emptyList() else rawSub.split('/').filter { it.isNotEmpty() }
+            if (rawSub.isNotEmpty() && (
+                    subSegs.isEmpty() || subSegs.size > FsPath.MAX_DEPTH ||
+                        subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                    )
+            ) {
+                return null
+            }
+            val cleanSub = subSegs.joinToString("/")
             return when {
-                sub.isEmpty() -> FsPath.normalize(rootPath)
-                FsPath.isDoc(rootPath) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(rootPath, sub)
-                else -> FsPath.normalize("$rootPath/$sub")
+                cleanSub.isEmpty() -> if (FsPath.isLocal(rootPath)) sanitizeLocalResolvedAddress(rootPath) else FsPath.normalize(rootPath)
+                FsPath.isDoc(rootPath) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(rootPath, cleanSub)
+                FsPath.isLocal(rootPath) -> sanitizeLocalResolvedAddress("$rootPath/$cleanSub")
+                else -> FsPath.normalize("$rootPath/$cleanSub")
+            }
+        }
+        val primaryRoot = s.primaryRootPath
+        if (allowPrimaryRelativeFallback && primaryRoot != null &&
+            !t.contains("://") && !t.startsWith("\\\\") && !t.startsWith("~")
+        ) {
+            val segs = normalizedSlashes.split('/').filter { it.isNotEmpty() }
+            val firstSeg = segs.firstOrNull().orEmpty()
+            val looksLikeAuthority = firstSeg.any { it == '@' || it == ':' || it == '[' || it == ']' }
+            if (!looksLikeAuthority && segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                return sanitizeLocalResolvedAddress("$primaryRoot/${segs.joinToString("/")}")
             }
         }
     }
-    // Network addresses (smb://, \\server\share, dav(s)://, ftp(s)://, saf://) go through BrowserViewModel.openAddress.
+    // Network addresses (smb://, \\server\share, dav(s)://, ftp(s)://, saf://, bare host/share) go through BrowserViewModel.openAddress.
     return null
+}
+
+/** Rewrites fork-localized root prefixes so they match the English labels stored in [AppState.rootLabels]. */
+private fun canonicalizeLocalizedRootPrefix(path: String): String {
+    val aliases = listOf(
+        "内部存储" to "Internal storage",
+        "Linux文件" to "Linux files",
+        "Linux 文件" to "Linux files",
+    )
+    for ((zh, en) in aliases) {
+        if (path.equals(zh, ignoreCase = true) || path.startsWith("$zh/")) {
+            return en + path.removePrefix(zh)
+        }
+    }
+    return path
 }
 
 @Composable
@@ -292,80 +613,584 @@ private fun PathBar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val tab = s.active
     val shape = RoundedCornerShape(24.dp)
-    val rootLabels = s.localizedRootLabels()
-    val addressBarDesc = stringResource(R.string.toolbar_address_bar)
+    val addressBarA11yLabel = stringResource(R.string.a11y_address_bar)
     if (s.addressEditing) {
         val fr = remember { FocusRequester() }
-        val initialAddress = remember(tab.path, rootLabels) {
-            if (tab.path == FsPath.TRASH_ROOT) "" else FsPath.friendlyPath(tab.path, rootLabels, "/")
+        val focusManager = LocalFocusManager.current
+        val density = LocalDensity.current
+        val initialAddress = remember(tab.id, tab.path, s.rootLabels, s.roots) {
+            if (vm.isInTrash(tab.path)) "" else sanitizeAddressDisplay(s.addressBarPath(tab.path))
         }
-        var tf by remember(tab.path) { mutableStateOf(TextFieldValue(initialAddress, TextRange(0, initialAddress.length))) }
-        var hadFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { fr.requestFocus() }
-        Row(modifier.heightIn(min = 40.dp).clip(shape).background(cs.surfaceContainerLowest).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            BasicTextField(
-                tf, { tf = it }, Modifier.weight(1f).focusRequester(fr)
-                    .semantics { contentDescription = addressBarDesc }
-                    .onFocusChanged {
-                        // The initial (unfocused) event arrives before requestFocus(); only a real blur ends editing.
-                        if (it.isFocused) { hadFocus = true; vm.setTextFocus(true) }
-                        else if (hadFocus && s.addressEditing) { vm.setAddressEditing(false); vm.setTextFocus(false) }
-                    }
-                    .onPreviewKeyEvent { e ->
-                        if (e.type == KeyEventType.KeyDown && e.key == Key.Escape) { vm.setAddressEditing(false); true } else false
-                    },
-                singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
-                cursorBrush = SolidColor(cs.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = {
-                    val p = resolveAddress(tf.text, s, rootLabels)
-                    if (p != null) vm.navigate(p) else if (!vm.openAddress(tf.text)) vm.setAddressEditing(false)
-                }),
+        var tf by remember(tab.id, tab.path) { mutableStateOf(TextFieldValue(initialAddress, TextRange(0, initialAddress.length))) }
+        var userEdited by remember(tab.id, tab.path) { mutableStateOf(false) }
+        var dropdownDismissed by remember(tab.id, tab.path) { mutableStateOf(false) }
+        var selectedIndex by remember(tab.id, tab.path) { mutableIntStateOf(0) }
+        var userMovedSelection by remember(tab.id, tab.path) { mutableStateOf(false) }
+        var textOverflowing by remember { mutableStateOf(false) }
+        var barSize by remember { mutableStateOf(IntSize.Zero) }
+        var hadFocus by remember(tab.id) { mutableStateOf(false) }
+
+        val suggestions = remember(tf.text, userEdited, s.directoryIndex, s.rootLabels, s.primaryRootPath, tab.path, s.showHidden, s.picker?.mode) {
+            if (!userEdited) emptyList()
+            else s.directoryIndex.suggest(
+                query = tf.text,
+                rootLabels = s.rootLabels,
+                currentPath = tab.path,
+                showHidden = s.showHidden,
+                compactRootPath = s.primaryRootPath,
+                pickerMode = s.picker?.mode,
             )
         }
+        val clampedIndex = if (suggestions.isEmpty()) 0 else selectedIndex.coerceIn(0, suggestions.lastIndex)
+        val dropdownOpen = !dropdownDismissed && suggestions.isNotEmpty()
+        val activeSuggestion = if (dropdownOpen) suggestions.getOrNull(clampedIndex) else null
+        val canFillSuggestion = activeSuggestion != null &&
+            !tf.text.trim().replace('\\', '/').trimEnd('/').equals(activeSuggestion.completionText.trimEnd('/'), ignoreCase = true)
+        val inlineHint = remember(tf.text, tf.selection, activeSuggestion, textOverflowing) {
+            if (activeSuggestion == null || textOverflowing || !tf.selection.collapsed || tf.selection.end != tf.text.length) {
+                null
+            } else {
+                computeAddressInlineHint(tf.text, activeSuggestion)
+            }
+        }
+
+        BackHandler(enabled = dropdownOpen) {
+            dropdownDismissed = true
+        }
+
+        fun fillSuggestion(suggestion: AddressSuggestion) {
+            val completed = suggestion.completionText
+            tf = TextFieldValue(completed, TextRange(completed.length))
+            userEdited = true
+            dropdownDismissed = false
+            selectedIndex = 0
+            userMovedSelection = false
+            vm.onAddressInputChanged(completed)
+        }
+
+        fun submitAddress() {
+            if (!userEdited && tf.text == initialAddress) {
+                hadFocus = false
+                vm.setAddressEditing(false)
+                vm.setTextFocus(false)
+                focusManager.clearFocus()
+                return
+            }
+            hadFocus = false
+            vm.setTextFocus(false)
+            focusManager.clearFocus()
+            vm.submitAddressInput(
+                rawInput = tf.text,
+                suggestionPath = activeSuggestion?.path,
+                userPickedSuggestion = userMovedSelection,
+            )
+        }
+
+        LaunchedEffect(canFillSuggestion) { vm.setAddressTabCompletable(canFillSuggestion) }
+        DisposableEffect(tab.id) {
+            onDispose {
+                vm.setAddressTabCompletable(false)
+                if (hadFocus) {
+                    hadFocus = false
+                    vm.setTextFocus(false)
+                }
+            }
+        }
+        LaunchedEffect(tab.id) { fr.requestFocus() }
+
+        val ltrBodyStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr)
+        val liveAnnouncement = if (activeSuggestion != null) {
+            stringResource(
+                R.string.a11y_address_suggestion_selected,
+                activeSuggestion.displayPath,
+                clampedIndex + 1,
+                suggestions.size,
+            )
+        } else {
+            ""
+        }
+
+        Box(modifier.onSizeChanged { barSize = it }) {
+            if (liveAnnouncement.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .size(0.dp)
+                        .semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = liveAnnouncement
+                        },
+                )
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+                        .background(cs.surfaceContainerLowest)
+                        .border(2.dp, cs.primary, shape),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = tf,
+                        onValueChange = { next ->
+                            val textChanged = next.text != tf.text
+                            tf = next
+                            if (textChanged) {
+                                userEdited = true
+                                dropdownDismissed = false
+                                selectedIndex = 0
+                                userMovedSelection = false
+                                vm.onAddressInputChanged(next.text)
+                            }
+                        },
+                        modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(fr)
+                            .testTag("address_bar_field")
+                            .semantics { contentDescription = addressBarA11yLabel }
+                            .onFocusChanged {
+                                // The initial (unfocused) event arrives before requestFocus(); only a real blur ends editing.
+                                if (it.isFocused) {
+                                    hadFocus = true
+                                    vm.setTextFocus(true)
+                                } else if (hadFocus) {
+                                    hadFocus = false
+                                    vm.setTextFocus(false)
+                                    if (s.addressEditing) vm.setAddressEditing(false)
+                                }
+                            }
+                            .onPreviewKeyEvent { e ->
+                                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                val hasCtrlOrMeta = e.isCtrlPressed || e.isMetaPressed
+                                when (e.key) {
+                                    Key.Escape -> {
+                                        if (!dropdownDismissed && suggestions.isNotEmpty()) {
+                                            dropdownDismissed = true
+                                        } else {
+                                            hadFocus = false
+                                            vm.setAddressEditing(false)
+                                            vm.setTextFocus(false)
+                                            focusManager.clearFocus()
+                                        }
+                                        true
+                                    }
+                                    Key.DirectionDown -> {
+                                        if (!userEdited) {
+                                            userEdited = true
+                                            dropdownDismissed = false
+                                            selectedIndex = 0
+                                            userMovedSelection = false
+                                            true
+                                        } else if (dropdownDismissed && suggestions.isNotEmpty()) {
+                                            dropdownDismissed = false
+                                            selectedIndex = 0
+                                            userMovedSelection = false
+                                            true
+                                        } else if (suggestions.isNotEmpty()) {
+                                            selectedIndex = (clampedIndex + 1) % suggestions.size
+                                            userMovedSelection = true
+                                            true
+                                        } else false
+                                    }
+                                    Key.DirectionUp -> {
+                                        if (!dropdownDismissed && suggestions.isNotEmpty()) {
+                                            selectedIndex = (clampedIndex - 1).mod(suggestions.size)
+                                            userMovedSelection = true
+                                            true
+                                        } else false
+                                    }
+                                    Key.Tab -> {
+                                        if (!e.isShiftPressed && !hasCtrlOrMeta && !e.isAltPressed && canFillSuggestion) {
+                                            fillSuggestion(activeSuggestion)
+                                            true
+                                        } else false
+                                    }
+                                    Key.DirectionRight -> {
+                                        if (!e.isShiftPressed && !hasCtrlOrMeta && !e.isAltPressed &&
+                                            tf.selection.collapsed && tf.selection.end == tf.text.length &&
+                                            canFillSuggestion
+                                        ) {
+                                            fillSuggestion(activeSuggestion)
+                                            true
+                                        } else false
+                                    }
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        if (!hasCtrlOrMeta && !e.isAltPressed) {
+                                            submitAddress()
+                                            true
+                                        } else false
+                                    }
+                                    else -> false
+                                }
+                            },
+                        singleLine = true,
+                        textStyle = ltrBodyStyle.copy(color = cs.onSurface),
+                        cursorBrush = SolidColor(cs.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submitAddress() }),
+                        onTextLayout = { res -> textOverflowing = res.hasVisualOverflow },
+                        decorationBox = { innerTextField ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                                if (tf.text.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.address_bar_placeholder),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
+                                } else if (inlineHint != null) {
+                                    val ghost = remember(tf.text, inlineHint, cs.onSurfaceVariant) {
+                                        buildAnnotatedString {
+                                            withStyle(SpanStyle(color = androidx.compose.ui.graphics.Color.Transparent)) {
+                                                append(tf.text)
+                                            }
+                                            withStyle(SpanStyle(color = cs.onSurfaceVariant.copy(alpha = 0.62f))) {
+                                                append(inlineHint)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = ghost,
+                                        style = ltrBodyStyle,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip,
+                                        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                }
+            }
+            if (dropdownOpen && barSize.height > 0) {
+                val gapPx = with(density) { 4.dp.roundToPx() }
+                val barWidthDp = with(density) { barSize.width.toDp() }
+                Popup(
+                    alignment = Alignment.TopStart,
+                    offset = IntOffset(0, barSize.height + gapPx),
+                    properties = PopupProperties(focusable = false),
+                ) {
+                    AddressSuggestionsDropdown(
+                        suggestions = suggestions,
+                        selectedIndex = clampedIndex,
+                        typedText = tf.text,
+                        s = s,
+                        widthDp = barWidthDp,
+                        onFill = ::fillSuggestion,
+                        onSelect = { item ->
+                            hadFocus = false
+                            vm.setTextFocus(false)
+                            focusManager.clearFocus()
+                            vm.submitAddressInput(
+                                rawInput = item.completionText,
+                                suggestionPath = item.path,
+                                userPickedSuggestion = true,
+                            )
+                        },
+                    )
+                }
+            }
+        }
     } else {
-        val crumbs = FsPath.breadcrumbs(tab.path, rootLabels)
+        val crumbs = vm.trashBreadcrumbs(tab.path) ?: FsPath.breadcrumbs(tab.path, s.rootLabels)
         val scroll = rememberScrollState()
+        val internalStorageLabel = stringResource(R.string.nav_internal_storage)
         LaunchedEffect(tab.path, crumbs.size) { scroll.scrollTo(scroll.maxValue) }
+        val crumbChevron = if (LocalLayoutDirection.current == LayoutDirection.Rtl) Icons.Outlined.ChevronLeft else Icons.Outlined.ChevronRight
         Row(
-            modifier.heightIn(min = 40.dp).clip(shape).background(cs.surfaceContainerHigh)
-                .semantics { contentDescription = "Address bar" }
-                .clickable { vm.setAddressEditing(true) }.padding(horizontal = 6.dp, vertical = 4.dp).horizontalScroll(scroll),
+            modifier.heightIn(min = 48.dp).focusRing(shape).clip(shape).background(cs.surfaceContainerHigh)
+                .semantics { contentDescription = addressBarA11yLabel }
+                .clickable { vm.setAddressEditing(true) }.padding(horizontal = 4.dp).horizontalScroll(scroll),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            crumbs.forEachIndexed { i, (label, path) ->
-                if (i > 0) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
+            crumbs.forEachIndexed { i, (rawLabel, path) ->
+                val label = localizeDynamicLabel(rawLabel)
+                if (i > 0) Icon(crumbChevron, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
                 val last = i == crumbs.lastIndex
-                Box(
-                    Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(16.dp)).dropTarget(path)
-                        .clickable { if (!last) vm.navigate(path) else vm.setAddressEditing(true) }.padding(horizontal = 10.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (i == 0) {
-                            if (FsPath.isOneDrive(path)) {
-                                OneDriveIcon(Modifier.size(18.dp))
-                            } else {
-                                val ic = when {
-                                    path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
-                                    path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
-                                    path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
-                                    path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
-                                    com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) -> Icons.Outlined.Smartphone
-                                    FsPath.tagOf(path) != null -> Icons.Filled.Circle
-                                    else -> rootIcon(s.roots.firstOrNull { it.path == path }?.removable == true)
-                                }
-                                Icon(ic, null, Modifier.size(18.dp).padding(end = 0.dp), tint = FsPath.tagOf(path)?.let { androidx.compose.ui.graphics.Color(it.argb) } ?: cs.onSurfaceVariant)
-                            }
-                            Box(Modifier.width(6.dp))
+                val hideInternalStorageText = i == 0 && s.primaryRootPath != null && FsPath.normalize(path) == s.primaryRootPath
+                if (hideInternalStorageText) {
+                    ActionTooltip(stringResource(R.string.nav_internal_storage)) {
+                        Box(
+                            Modifier.size(48.dp).focusRing(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).dropTarget(path)
+                                .clickable(onClickLabel = internalStorageLabel) {
+                                    if (!last) vm.navigate(path) else vm.setAddressEditing(true)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = rootIcon(false),
+                                contentDescription = internalStorageLabel,
+                                modifier = Modifier.size(20.dp),
+                                tint = if (last) cs.onSurface else cs.onSurfaceVariant,
+                            )
                         }
-                        Text(
-                            label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Clip,
-                            color = if (last) cs.onSurface else cs.onSurfaceVariant,
-                        )
+                    }
+                } else {
+                    Box(
+                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).dropTarget(path)
+                            .clickable { if (!last) vm.navigate(path) else vm.setAddressEditing(true) }.padding(horizontal = 10.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (i == 0) {
+                                if (FsPath.isOneDrive(path)) {
+                                    OneDriveIcon(Modifier.size(18.dp))
+                                } else if (FsPath.isDropbox(path)) {
+                                    DropboxIcon(Modifier.size(18.dp))
+                                } else {
+                                    val ic = when {
+                                        path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
+                                        path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
+                                        path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
+                                        path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+                                        com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) -> Icons.Outlined.Smartphone
+                                        FsPath.tagOf(path) != null -> Icons.Filled.Circle
+                                        else -> rootIcon(s.roots.firstOrNull { it.path == path }?.removable == true)
+                                    }
+                                    Icon(ic, null, Modifier.size(18.dp).padding(end = 0.dp), tint = FsPath.tagOf(path)?.let { androidx.compose.ui.graphics.Color(it.argb) } ?: cs.onSurfaceVariant)
+                                }
+                                Box(Modifier.width(6.dp))
+                            }
+                            Text(
+                                sanitizeAddressDisplay(label), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Clip,
+                                color = if (last) cs.onSurface else cs.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AddressSuggestionsDropdown(
+    suggestions: List<AddressSuggestion>,
+    selectedIndex: Int,
+    typedText: String,
+    s: AppState,
+    widthDp: Dp,
+    onFill: (AddressSuggestion) -> Unit,
+    onSelect: (AddressSuggestion) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenMaxWidthDp = (config.screenWidthDp.dp - 32.dp).coerceAtLeast(220.dp)
+    val popupWidthDp = maxOf(widthDp, 440.dp).coerceAtMost(screenMaxWidthDp)
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    val maxPopupHeightDp = (config.screenHeightDp.dp - imeBottomDp - 96.dp).coerceIn(112.dp, 340.dp)
+    val scrollState = rememberScrollState()
+    val approxRowPx = with(density) { 50.dp.roundToPx() }
+    val normalizedTyped = remember(typedText) { typedText.trim().replace('\\', '/').trimEnd('/') }
+    LaunchedEffect(selectedIndex, suggestions.size) {
+        if (suggestions.isNotEmpty() && approxRowPx > 0) {
+            val targetTop = selectedIndex * approxRowPx
+            val targetBottom = targetTop + approxRowPx
+            val viewport = scrollState.viewportSize
+            if (viewport > 0) {
+                if (targetTop < scrollState.value) {
+                    scrollState.animateScrollTo(targetTop)
+                } else if (targetBottom > scrollState.value + viewport) {
+                    scrollState.animateScrollTo((targetBottom - viewport).coerceAtLeast(0))
+                }
+            }
+        }
+    }
+    Surface(
+        modifier = Modifier.width(popupWidthDp),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainerHigh,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant),
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(max = maxPopupHeightDp).verticalScroll(scrollState).padding(vertical = 4.dp)) {
+            suggestions.forEachIndexed { i, item ->
+                val sel = i == selectedIndex
+                val canFillItem = !normalizedTyped.equals(item.completionText.trimEnd('/'), ignoreCase = true)
+                val showFillButton = canFillItem && popupWidthDp >= 240.dp
+                val fillLabel = stringResource(R.string.action_fill_address_suggestion, item.displayPath)
+                val hover = remember { MutableInteractionSource() }
+                val hovered by hover.collectIsHoveredAsState()
+                val bg = when {
+                    sel -> cs.secondaryContainer
+                    hovered -> cs.onSurface.copy(alpha = 0.08f)
+                    else -> androidx.compose.ui.graphics.Color.Transparent
+                }
+                val tag = FsPath.tagOf(item.path)
+                val primaryTextColor = if (sel) cs.onSecondaryContainer else cs.onSurface
+                val secondaryTextColor = if (sel) cs.onSecondaryContainer.copy(alpha = 0.80f) else cs.onSurfaceVariant
+                val styledPath = remember(item.displayPath, primaryTextColor, secondaryTextColor) {
+                    val lastSlash = item.displayPath.lastIndexOf('/')
+                    buildAnnotatedString {
+                        if (lastSlash in 0 until item.displayPath.lastIndex) {
+                            withStyle(SpanStyle(color = secondaryTextColor)) {
+                                append(item.displayPath.substring(0, lastSlash + 1))
+                            }
+                            withStyle(SpanStyle(color = primaryTextColor, fontWeight = FontWeight.Medium)) {
+                                append(item.displayPath.substring(lastSlash + 1))
+                            }
+                        } else {
+                            withStyle(SpanStyle(color = primaryTextColor, fontWeight = FontWeight.Medium)) {
+                                append(item.displayPath)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(bg)
+                        .hoverable(hover),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClickLabel = item.displayPath) { onSelect(item) }
+                            .semantics {
+                                selected = sel
+                                if (canFillItem) {
+                                    customActions = listOf(
+                                        CustomAccessibilityAction(fillLabel) {
+                                            onFill(item)
+                                            true
+                                        },
+                                    )
+                                }
+                            }
+                            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = if (showFillButton) 4.dp else 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (FsPath.isOneDrive(item.path)) {
+                            OneDriveIcon(Modifier.size(20.dp))
+                        } else {
+                            val icon = when {
+                                item.path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
+                                item.path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+                                item.path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
+                                item.path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
+                                com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(item.path) -> Icons.Outlined.Smartphone
+                                tag != null -> Icons.Filled.Circle
+                                item.source == DirectorySource.PINNED -> Icons.Outlined.PushPin
+                                item.source == DirectorySource.ROOT ->
+                                    if (FsPath.isRemote(item.path)) Icons.Outlined.Cloud
+                                    else rootIcon(s.roots.firstOrNull { FsPath.normalize(it.path) == item.path }?.removable == true)
+                                else -> Icons.Outlined.Folder
+                            }
+                            val tint = tag?.let { androidx.compose.ui.graphics.Color(it.argb) }
+                                ?: if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant
+                            Icon(icon, null, Modifier.size(20.dp), tint = tint)
+                        }
+                        Text(
+                            text = styledPath,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (sel && popupWidthDp >= 340.dp) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (canFillItem) {
+                                        SuggestionKeycap(
+                                            modifier = Modifier
+                                                .sizeIn(minWidth = 60.dp, minHeight = 30.dp)
+                                                .clearAndSetSemantics { testTag = "address_hint_tab" },
+                                        ) {
+                                            Text(
+                                                text = "Tab",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.onSecondaryContainer,
+                                                maxLines = 1,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.KeyboardTab,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                                tint = cs.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                    if (!canFillItem || popupWidthDp >= 400.dp) {
+                                        SuggestionKeycap(
+                                            modifier = Modifier
+                                                .sizeIn(minWidth = 34.dp, minHeight = 30.dp)
+                                                .clearAndSetSemantics { testTag = "address_hint_enter" },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.KeyboardReturn,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                                tint = cs.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showFillButton) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            ActionTooltip(fillLabel) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .focusRing(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(role = Role.Button, onClickLabel = fillLabel) { onFill(item) }
+                                        .let { m -> if (sel) m.testTag("address_hint_right") else m }
+                                        .semantics { contentDescription = fillLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SuggestionKeycap(
+                                        modifier = Modifier.sizeIn(minWidth = 34.dp, minHeight = 30.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionKeycap(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = cs.surface.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, cs.onSecondaryContainer.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            content()
         }
     }
 }
@@ -376,55 +1201,127 @@ private fun SearchField(
     s: AppState,
     modifier: Modifier,
     autoFocusOnMount: Boolean = false,
+    focusRequested: Boolean = false,
+    onFocusChange: (Boolean) -> Unit = {},
+    onFocusRequestConsumed: () -> Unit = {},
     onEscapeCollapse: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val tab = s.active
     val fr = remember { FocusRequester() }
     val focus = LocalFocusManager.current
+    val focusCoord = LocalFocusCoordinator.current
     val searchA11yLabel = stringResource(R.string.search_placeholder)
-    val clearSearchLabel = stringResource(R.string.toolbar_clear_search)
-    LaunchedEffect(s.focusSearch, autoFocusOnMount) {
-        if (s.focusSearch > 0 || autoFocusOnMount) fr.requestFocus()
+    val clearSearchLabel = stringResource(R.string.tooltip_clear_search)
+    var fieldFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(24.dp)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onFocusChange(false) }
+    }
+    LaunchedEffect(focusRequested, autoFocusOnMount) {
+        if (focusRequested || autoFocusOnMount) {
+            if (fieldFocused) onFocusRequestConsumed()
+            else fr.requestFocus()
+        }
     }
     Row(
-        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(24.dp)).background(cs.surfaceContainerLowest)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier.heightIn(min = 48.dp).clip(shape).background(cs.surfaceContainerLowest)
+            .then(if (fieldFocused) Modifier.border(2.dp, cs.primary, shape) else Modifier)
+            .padding(start = 12.dp, end = if (tab.query.isNotEmpty()) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
-        Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-            if (tab.query.isEmpty()) Text(stringResource(R.string.search_files_placeholder), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1)
+        Icon(Icons.Outlined.Search, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
+        Box(
+            Modifier.weight(1f).heightIn(min = 48.dp).padding(start = 8.dp, end = if (tab.query.isNotEmpty()) 0.dp else 4.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
             BasicTextField(
                 tab.query, { vm.setQuery(it) },
-                Modifier.fillMaxWidth().focusRequester(fr)
+                Modifier.fillMaxWidth().sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(fr)
                     .semantics { contentDescription = searchA11yLabel }
-                    .onFocusChanged { vm.setTextFocus(it.isFocused) }
+                    .onFocusChanged {
+                        fieldFocused = it.isFocused
+                        vm.setTextFocus(it.isFocused)
+                        onFocusChange(it.isFocused)
+                        if (it.isFocused) onFocusRequestConsumed()
+                    }
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && e.key == Key.Escape) {
                             vm.setQuery("")
                             focus.clearFocus()
+                            onFocusRequestConsumed()
                             onEscapeCollapse?.invoke()
+                            focusCoord.focusFileList()
                             true
                         }
-                        else if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { focus.clearFocus(); vm.moveFocus(1); true }
+                        else if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
+                            focus.clearFocus()
+                            onFocusRequestConsumed()
+                            vm.moveFocus(1)
+                            focusCoord.focusFileList()
+                            true
+                        }
                         else false
                     },
-                singleLine = true, textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
+                singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
                 cursorBrush = SolidColor(cs.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); focusCoord.focusFileList() }),
+                decorationBox = { innerTextField ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        if (tab.query.isEmpty()) {
+                            Text(
+                                stringResource(R.string.search_files_placeholder),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        innerTextField()
+                    }
+                },
             )
         }
         if (tab.query.isNotEmpty()) {
-            Box(
-                Modifier.size(28.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = clearSearchLabel) { vm.setQuery("") },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Outlined.Clear, clearSearchLabel, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
+            ActionTooltip(clearSearchLabel) {
+                Box(
+                    Modifier.size(48.dp).focusRing(CircleShape).clip(CircleShape).clickable(role = Role.Button, onClickLabel = clearSearchLabel) { vm.setQuery("") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Clear, clearSearchLabel, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
+                }
             }
         }
     }
+}
+
+@androidx.annotation.StringRes
+internal fun SearchScope.labelRes(): Int = when (this) {
+    SearchScope.Folder -> R.string.filter_scope_folder
+    SearchScope.Everywhere -> R.string.filter_scope_everywhere
+}
+
+@androidx.annotation.StringRes
+internal fun SearchCategory.labelRes(): Int = when (this) {
+    SearchCategory.All -> R.string.filter_cat_all
+    SearchCategory.Images -> R.string.filter_cat_images
+    SearchCategory.Videos -> R.string.filter_cat_videos
+    SearchCategory.Audio -> R.string.filter_cat_audio
+    SearchCategory.Docs -> R.string.filter_cat_docs
+    SearchCategory.Archives -> R.string.filter_cat_archives
+    SearchCategory.Code -> R.string.filter_cat_code
+    SearchCategory.Apks -> R.string.filter_cat_apks
+    SearchCategory.Other -> R.string.filter_cat_other
+}
+
+@androidx.annotation.StringRes
+internal fun ModifiedRange.labelRes(): Int = when (this) {
+    ModifiedRange.Any -> R.string.filter_date_any
+    ModifiedRange.Today -> R.string.filter_date_today
+    ModifiedRange.Week -> R.string.filter_date_week
+    ModifiedRange.Month -> R.string.filter_date_month
+    ModifiedRange.Year -> R.string.filter_date_year
 }
 
 /** Chip row under the toolbar while searching: scope, category and modified-date filters. */
@@ -432,82 +1329,529 @@ private fun SearchField(
 private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
     val cs = MaterialTheme.colorScheme
     val f = tab.searchFilter
+    val focusCoord = LocalFocusCoordinator.current
+    val modifiedRequester = remember { FocusRequester() }
+    val clearRequester = remember { FocusRequester() }
+    var clearFocused by remember { mutableStateOf(false) }
+    val showClear = f.category != SearchCategory.All || f.modified != ModifiedRange.Any
+    val effectiveLastRequester = if (showClear) clearRequester else modifiedRequester
+    androidx.compose.runtime.SideEffect {
+        focusCoord.activeToolbarLastRequester = effectiveLastRequester
+    }
+    androidx.compose.runtime.DisposableEffect(modifiedRequester, clearRequester) {
+        onDispose {
+            if (
+                focusCoord.activeToolbarLastRequester === modifiedRequester ||
+                focusCoord.activeToolbarLastRequester === clearRequester
+            ) {
+                focusCoord.activeToolbarLastRequester = null
+            }
+        }
+    }
+    val hScroll = rememberScrollState()
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp).horizontalScroll(rememberScrollState()),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp).horizontalScroll(hScroll),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SearchScope.entries.forEach { sc ->
-            FilterChip(f.scope == sc, { vm.setSearchFilter(f.copy(scope = sc)) }, label = { Text(stringResource(sc.labelRes)) })
+            FilterChip(
+                selected = f.scope == sc,
+                onClick = { vm.setSearchFilter(f.copy(scope = sc)) },
+                // Material 3's default FilterChip elevation applies 1.dp shadowElevation on hover
+                // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
+                // cutout to draw a white inner rectangle surrounded by gray edges.
+                elevation = null,
+                label = { Text(stringResource(sc.labelRes()), maxLines = 1, softWrap = false) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(8.dp)),
+            )
         }
         VerticalDivider(Modifier.height(20.dp), color = cs.outlineVariant)
-        ChipMenu(SearchCategory.entries, f.category, { stringResource(it.labelRes) }, active = f.category != SearchCategory.All) { vm.setSearchFilter(f.copy(category = it)) }
-        ChipMenu(ModifiedRange.entries, f.modified, { stringResource(it.labelRes) }, active = f.modified != ModifiedRange.Any) { vm.setSearchFilter(f.copy(modified = it)) }
-        if (f.category != SearchCategory.All || f.modified != ModifiedRange.Any) {
-            TextButton({ vm.setSearchFilter(f.copy(category = SearchCategory.All, modified = ModifiedRange.Any)) }) { Text(stringResource(R.string.search_clear_filters)) }
+        ChipMenu(SearchCategory.entries, f.category, { stringResource(it.labelRes()) }, active = f.category != SearchCategory.All) { vm.setSearchFilter(f.copy(category = it)) }
+        ChipMenu(
+            options = ModifiedRange.entries,
+            selected = f.modified,
+            label = { stringResource(it.labelRes()) },
+            active = f.modified != ModifiedRange.Any,
+            focusRequester = modifiedRequester,
+        ) { vm.setSearchFilter(f.copy(modified = it)) }
+        if (showClear) {
+            TextButton(
+                onClick = {
+                    val restoreFocus = clearFocused
+                    if (restoreFocus) runCatching { modifiedRequester.requestFocus() }
+                    vm.setSearchFilter(f.copy(category = SearchCategory.All, modified = ModifiedRange.Any))
+                },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .focusRequester(clearRequester)
+                    .onFocusChanged { clearFocused = it.isFocused }
+                    .focusRing(RoundedCornerShape(20.dp)),
+            ) { Text(stringResource(R.string.action_clear_filters), maxLines = 1, softWrap = false) }
         }
         val n = tab.searchResults?.size
         if (n != null) Text(
-            if (tab.searching) icuStringResource(R.string.search_found_so_far, formatLocalizedNumber(n.toLong())) else icuStringResource(R.string.search_result_count_plural, n),
+            if (tab.searching) "${formatLocalizedNumber(n.toLong())} found so far…" else icuStringResource(R.string.search_result_count_plural, n),
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
         )
     }
+    HorizontalScrollbar(hScroll, tag = "searchFilterRow")
+}
+
+internal const val RECENTS_INLINE_CATEGORY_MIN_WIDTH_DP = 1020f
+
+/**
+ * Always-visible filter bar in the Recents view: shows inline one-tap category chips when [wide]
+ * fits the full row, and collapses categories into a single dropdown [ChipMenu] (matching
+ * [SearchFilterRow]) on narrow viewports or enlarged font scales.
+ */
+@Composable
+private fun RecentsFilterRow(vm: BrowserViewModel, tab: TabState, wide: Dp) {
+    val cs = MaterialTheme.colorScheme
+    val rf = tab.recentsFilter
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2.0f)
+    val collapseCategories = wide < (RECENTS_INLINE_CATEGORY_MIN_WIDTH_DP * fontScale).dp
+    val focusCoord = LocalFocusCoordinator.current
+    val modifiedRequester = remember { FocusRequester() }
+    val clearRequester = remember { FocusRequester() }
+    var clearFocused by remember { mutableStateOf(false) }
+    val showClear = !rf.isDefault
+    val effectiveLastRequester = if (showClear) clearRequester else modifiedRequester
+    androidx.compose.runtime.SideEffect {
+        focusCoord.activeToolbarLastRequester = effectiveLastRequester
+    }
+    androidx.compose.runtime.DisposableEffect(modifiedRequester, clearRequester) {
+        onDispose {
+            if (
+                focusCoord.activeToolbarLastRequester === modifiedRequester ||
+                focusCoord.activeToolbarLastRequester === clearRequester
+            ) {
+                focusCoord.activeToolbarLastRequester = null
+            }
+        }
+    }
+    val hScroll = rememberScrollState()
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp).horizontalScroll(hScroll),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (collapseCategories) {
+            ChipMenu(
+                options = RecentsFilter.CATEGORIES,
+                selected = rf.category,
+                label = { stringResource(it.labelRes()) },
+                active = rf.category != SearchCategory.All,
+            ) { vm.setRecentsFilter(rf.copy(category = it), tab.id) }
+        } else {
+            RecentsFilter.CATEGORIES.forEach { cat ->
+                val selected = rf.category == cat
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        val nextCat = if (selected && cat != SearchCategory.All) SearchCategory.All else cat
+                        vm.setRecentsFilter(rf.copy(category = nextCat), tab.id)
+                    },
+                    elevation = null,
+                    label = { Text(stringResource(cat.labelRes()), maxLines = 1, softWrap = false) },
+                    leadingIcon = if (selected && cat != SearchCategory.All) {
+                        { Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) }
+                    } else null,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(8.dp)),
+                )
+            }
+            VerticalDivider(Modifier.height(20.dp), color = cs.outlineVariant)
+        }
+        ChipMenu(
+            options = RecentsFilter.MODIFIED_RANGES,
+            selected = rf.modified,
+            label = { stringResource(it.labelRes()) },
+            active = rf.modified != ModifiedRange.Month,
+            focusRequester = modifiedRequester,
+        ) { vm.setRecentsFilter(rf.copy(modified = it), tab.id) }
+        if (showClear) {
+            TextButton(
+                onClick = {
+                    val restoreFocus = clearFocused
+                    if (restoreFocus) runCatching { modifiedRequester.requestFocus() }
+                    vm.setRecentsFilter(RecentsFilter(), tab.id)
+                },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .focusRequester(clearRequester)
+                    .onFocusChanged { clearFocused = it.isFocused }
+                    .focusRing(RoundedCornerShape(20.dp)),
+            ) { Text(stringResource(R.string.action_clear_filters), maxLines = 1, softWrap = false) }
+        }
+    }
+    HorizontalScrollbar(hScroll, tag = "recentsFilterRow")
 }
 
 @Composable
-private fun <T> ChipMenu(options: List<T>, selected: T, label: @Composable (T) -> String, active: Boolean, onPick: (T) -> Unit) {
+private fun <T> ChipMenu(
+    options: List<T>,
+    selected: T,
+    label: @Composable (T) -> String,
+    active: Boolean,
+    focusRequester: FocusRequester? = null,
+    onPick: (T) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val chipShape = RoundedCornerShape(8.dp)
+    val baseBg = if (active) cs.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
+    val labelColor = if (active) cs.onSecondaryContainer else cs.onSurfaceVariant
     Box {
-        FilterChip(
-            active, { open = true }, label = { Text(label(selected)) },
-            trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp)) },
-        )
+        Box(
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .focusRing(chipShape)
+                .semantics { role = Role.DropdownList }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.DropdownList,
+                ) { open = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.heightIn(min = 32.dp)
+                    .clip(chipShape)
+                    .background(baseBg)
+                    .then(
+                        if (hovered) Modifier.background(labelColor.copy(alpha = 0.08f))
+                        else Modifier,
+                    )
+                    .then(
+                        if (!active) Modifier.border(1.dp, cs.outlineVariant, chipShape)
+                        else Modifier,
+                    )
+                    .padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label(selected), style = MaterialTheme.typography.labelLarge, color = labelColor, maxLines = 1, softWrap = false)
+                Icon(Icons.Outlined.ArrowDropDown, null, Modifier.padding(start = 8.dp).size(18.dp), tint = labelColor)
+            }
+        }
         DropdownMenu(open, { open = false }) {
             options.forEach { o ->
+                val isSelected = o == selected
                 DropdownMenuItem(
-                    { Text(label(o)) }, { open = false; onPick(o) },
-                    leadingIcon = { if (o == selected) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
+                    text = { Text(label(o)) },
+                    onClick = { open = false; onPick(o) },
+                    modifier = Modifier.semantics { this.selected = isSelected },
+                    leadingIcon = { if (isSelected) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
                 )
             }
         }
     }
 }
 
+private data class ViewToggleOption(
+    val mode: ViewMode,
+    val icon: ImageVector,
+    val tooltip: String,
+    val contentDesc: String,
+)
+
 @Composable
 private fun ViewToggle(vm: BrowserViewModel, mode: ViewMode, dual: Boolean) {
     val cs = MaterialTheme.colorScheme
+    val dualTooltip = stringResource(R.string.tooltip_dual_pane)
+    val dualDesc = stringResource(R.string.action_dual_pane)
+    val toggleDualDesc = stringResource(R.string.action_toggle_dual_pane)
     Row(Modifier.clip(RoundedCornerShape(20.dp)).background(cs.surfaceContainerHigh).padding(2.dp)) {
         listOf(
-            Triple(ViewMode.Details, Icons.AutoMirrored.Outlined.ViewList, stringResource(R.string.toolbar_view_details)),
-            Triple(ViewMode.List, Icons.Outlined.ViewHeadline, stringResource(R.string.toolbar_view_list)),
-            Triple(ViewMode.Grid, Icons.Outlined.GridView, stringResource(R.string.toolbar_view_grid)),
-            Triple(ViewMode.Columns, Icons.Outlined.ViewColumn, stringResource(R.string.toolbar_view_columns)),
-        ).forEach { (m, icon, desc) ->
-            val sel = m == mode
-            Box(
-                Modifier.size(width = 40.dp, height = 36.dp)
-                    .semantics {
-                        role = Role.Tab
-                        this.selected = sel
-                    }
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (sel) cs.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                    .clickable(role = Role.Tab, onClickLabel = desc) { vm.setViewMode(m) },
-                contentAlignment = Alignment.Center,
-            ) { Icon(icon, desc, Modifier.size(20.dp), tint = if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant) }
+            ViewToggleOption(ViewMode.Details, Icons.AutoMirrored.Outlined.ViewList, stringResource(R.string.tooltip_details_view), stringResource(R.string.action_details_view)),
+            ViewToggleOption(ViewMode.List, Icons.Outlined.ViewHeadline, stringResource(R.string.action_list_view), stringResource(R.string.action_list_view)),
+            ViewToggleOption(ViewMode.Grid, Icons.Outlined.GridView, stringResource(R.string.tooltip_grid_view), stringResource(R.string.action_grid_view)),
+            ViewToggleOption(ViewMode.Columns, Icons.Outlined.ViewColumn, stringResource(R.string.tooltip_columns_view), stringResource(R.string.action_columns_view)),
+        ).forEach { opt ->
+            val sel = opt.mode == mode
+            ActionTooltip(opt.tooltip) {
+                Box(
+                    Modifier.size(width = 48.dp, height = 48.dp)
+                        .focusRing(RoundedCornerShape(24.dp))
+                        .semantics {
+                            role = Role.Tab
+                            this.selected = sel
+                        }
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(if (sel) cs.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable(role = Role.Tab, onClickLabel = opt.contentDesc) { vm.setViewMode(opt.mode) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(opt.icon, opt.contentDesc, Modifier.size(20.dp), tint = if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant) }
+            }
         }
-        val toggleDualLabel = stringResource(R.string.toolbar_toggle_dual_pane)
-        val dualDesc = stringResource(R.string.toolbar_dual_pane)
-        Box(
-            Modifier.size(width = 40.dp, height = 36.dp)
-                .semantics {
-                    role = Role.Checkbox
-                    this.selected = dual
+        ActionTooltip(dualTooltip) {
+            Box(
+                Modifier.size(width = 48.dp, height = 48.dp)
+                    .focusRing(RoundedCornerShape(24.dp))
+                    .semantics {
+                        role = Role.Checkbox
+                        this.selected = dual
+                    }
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(if (dual) cs.tertiaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable(role = Role.Checkbox, onClickLabel = toggleDualDesc) { vm.toggleDualPane() },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.VerticalSplit, dualDesc, Modifier.size(20.dp), tint = if (dual) cs.onTertiaryContainer else cs.onSurfaceVariant) }
+        }
+    }
+}
+
+private val VIEW_TOGGLE_SLOT_WIDTH = 244.dp
+
+@Composable
+private fun SelectionActions(vm: BrowserViewModel, actions: SelectionToolbarState) {
+    val cs = MaterialTheme.colorScheme
+    val colors = IconButtonDefaults.iconButtonColors(
+        contentColor = cs.onSecondaryContainer,
+        disabledContentColor = cs.onSecondaryContainer.copy(alpha = 0.38f),
+    )
+    Box(Modifier.width(VIEW_TOGGLE_SLOT_WIDTH), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(cs.secondaryContainer)
+                .padding(2.dp),
+        ) {
+            SelectionActionButtons(vm, actions, colors)
+        }
+    }
+}
+
+@Composable
+private fun CompactSelectionBar(
+    vm: BrowserViewModel,
+    s: AppState,
+    selectedEntries: List<FileEntry>,
+    actions: SelectionToolbarState,
+    wide: Dp,
+    hasSubFilterRow: Boolean = false,
+) {
+    val cs = MaterialTheme.colorScheme
+    val colors = IconButtonDefaults.iconButtonColors(
+        contentColor = cs.onSecondaryContainer,
+        disabledContentColor = cs.onSecondaryContainer.copy(alpha = 0.38f),
+    )
+    val selectedLabel = icuStringResource(R.string.selected_count_plural, actions.selectedCount)
+    val showCutInline = wide >= 360.dp
+    val showCompressInline = wide >= 480.dp
+    val showCompactNumber = wide < 440.dp && !actions.inTrash
+    val displayedCount = if (showCompactNumber) {
+        formatLocalizedNumber(actions.selectedCount.toLong())
+    } else {
+        selectedLabel
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(cs.secondaryContainer)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SelectionActionButton(
+            icon = Icons.Outlined.Close,
+            tooltip = stringResource(R.string.tooltip_clear_selection),
+            contentDesc = stringResource(R.string.palette_clear_selection),
+            enabled = true,
+            colors = colors,
+        ) { vm.clearSelection() }
+        Text(
+            text = displayedCount,
+            style = MaterialTheme.typography.titleMedium,
+            color = cs.onSecondaryContainer,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp)
+                .then(
+                    if (showCompactNumber) Modifier.semantics { contentDescription = selectedLabel }
+                    else Modifier,
+                ),
+        )
+        SelectionActionButtons(
+            vm = vm,
+            actions = actions,
+            colors = colors,
+            showCut = showCutInline,
+            showCompress = showCompressInline,
+        )
+        SelectionMoreButton(vm = vm, s = s, selectedEntries = selectedEntries, colors = colors, hasSubFilterRow = hasSubFilterRow)
+    }
+}
+
+@Composable
+private fun SelectionMoreButton(
+    vm: BrowserViewModel,
+    s: AppState,
+    selectedEntries: List<FileEntry>,
+    colors: IconButtonColors,
+    hasSubFilterRow: Boolean = false,
+) {
+    var open by remember { mutableStateOf(false) }
+    var activeItems by remember { mutableStateOf<List<MenuEntry>>(emptyList()) }
+    val moreTooltip = stringResource(R.string.tooltip_more_options)
+    val moreDesc = stringResource(R.string.action_more_options)
+    val focusCoord = LocalFocusCoordinator.current
+    val moreRequester = remember { FocusRequester() }
+    androidx.compose.runtime.SideEffect {
+        if (!hasSubFilterRow) focusCoord.activeToolbarLastRequester = moreRequester
+    }
+    androidx.compose.runtime.DisposableEffect(moreRequester) {
+        onDispose {
+            if (focusCoord.activeToolbarLastRequester === moreRequester) {
+                focusCoord.activeToolbarLastRequester = null
+            }
+        }
+    }
+    Box {
+        ActionTooltip(moreTooltip) {
+            IconButton(
+                onClick = {
+                    val tab = s.active
+                    val anchor = selectedEntries.firstOrNull { it.path == tab.focused } ?: selectedEntries.firstOrNull()
+                    if (anchor != null) {
+                        val visibleCount = tab.visible(s.showHidden).size
+                        activeItems = buildList {
+                            addAll(fileMenu(vm, s, anchor))
+                            if (visibleCount > selectedEntries.size) {
+                                add(MenuEntry.Divider)
+                                add(
+                                    MenuEntry.Item(
+                                        label = vm.str(R.string.action_select_all),
+                                        icon = Icons.Outlined.SelectAll,
+                                        shortcut = "Ctrl+A",
+                                    ) { vm.selectAll() },
+                                )
+                            }
+                        }.trimDividersPublic()
+                        open = true
+                    }
+                },
+                modifier = Modifier.size(48.dp).focusRequester(moreRequester).focusRing(CircleShape),
+                colors = colors,
+            ) {
+                Icon(Icons.Outlined.MoreVert, moreDesc, Modifier.size(20.dp))
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            activeItems.forEach { entry ->
+                when (entry) {
+                    MenuEntry.Divider -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    is MenuEntry.Item -> DropdownMenuItem(
+                        text = { Text(entry.label) },
+                        leadingIcon = entry.icon?.let {
+                            { Icon(it, null, Modifier.size(20.dp), tint = entry.tint ?: LocalContentColor.current) }
+                        },
+                        trailingIcon = when {
+                            entry.checked -> ({ Icon(Icons.Filled.Check, "On", Modifier.size(18.dp)) })
+                            entry.submenu != null -> ({ Text("›", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) })
+                            entry.shortcut != null -> ({ Hint(entry.shortcut) })
+                            else -> null
+                        },
+                        enabled = entry.enabled,
+                        onClick = {
+                            val sub = entry.submenu
+                            if (sub != null) activeItems = sub() else { open = false; entry.action() }
+                        },
+                    )
                 }
-                .clip(RoundedCornerShape(18.dp))
-                .background(if (dual) cs.tertiaryContainer else androidx.compose.ui.graphics.Color.Transparent)
-                .clickable(role = Role.Checkbox, onClickLabel = toggleDualLabel) { vm.toggleDualPane() },
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Outlined.VerticalSplit, dualDesc, Modifier.size(20.dp), tint = if (dual) cs.onTertiaryContainer else cs.onSurfaceVariant) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionButtons(
+    vm: BrowserViewModel,
+    actions: SelectionToolbarState,
+    colors: IconButtonColors,
+    showCut: Boolean = true,
+    showCompress: Boolean = true,
+) {
+    if (actions.inTrash) {
+        if (actions.canRestore) {
+            val restoreLabel = stringResource(R.string.action_restore)
+            SelectionActionButton(
+                icon = Icons.Outlined.Restore,
+                tooltip = restoreLabel,
+                contentDesc = restoreLabel,
+                enabled = true,
+                colors = colors,
+            ) { vm.restoreFromTrash() }
+        }
+        SelectionActionButton(
+            icon = Icons.Outlined.DeleteForever,
+            tooltip = stringResource(R.string.tooltip_delete_permanently),
+            contentDesc = stringResource(R.string.action_delete_permanently),
+            enabled = actions.canDelete,
+            colors = colors,
+        ) { vm.requestDelete(permanent = true) }
+    } else {
+        if (showCut) {
+            SelectionActionButton(
+                icon = Icons.Outlined.ContentCut,
+                tooltip = stringResource(R.string.tooltip_cut),
+                contentDesc = stringResource(R.string.action_cut),
+                enabled = actions.canCut,
+                colors = colors,
+            ) { vm.cut() }
+        }
+        SelectionActionButton(
+            icon = Icons.Outlined.ContentCopy,
+            tooltip = stringResource(R.string.tooltip_copy),
+            contentDesc = stringResource(R.string.action_copy),
+            enabled = actions.canCopy,
+            colors = colors,
+        ) { vm.copy() }
+        if (showCompress) {
+            val compressLabel = stringResource(R.string.action_compress_to_zip)
+            SelectionActionButton(
+                icon = Icons.Outlined.Archive,
+                tooltip = compressLabel,
+                contentDesc = compressLabel,
+                enabled = actions.canCompress,
+                colors = colors,
+            ) { vm.requestCompress() }
+        }
+        val shareLabel = stringResource(R.string.action_share)
+        SelectionActionButton(
+            icon = Icons.Outlined.Share,
+            tooltip = shareLabel,
+            contentDesc = shareLabel,
+            enabled = actions.canShare,
+            colors = colors,
+        ) { vm.share() }
+        SelectionActionButton(
+            icon = Icons.Outlined.Delete,
+            tooltip = stringResource(R.string.tooltip_delete),
+            contentDesc = stringResource(R.string.action_delete),
+            enabled = actions.canDelete,
+            colors = colors,
+        ) { vm.requestDelete(permanent = false) }
+    }
+}
+
+@Composable
+private fun SelectionActionButton(
+    icon: ImageVector,
+    tooltip: String,
+    contentDesc: String,
+    enabled: Boolean,
+    colors: IconButtonColors,
+    onClick: () -> Unit,
+) {
+    ActionTooltip(tooltip) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.size(48.dp).focusRing(CircleShape),
+            enabled = enabled,
+            colors = colors,
+        ) {
+            Icon(icon, contentDesc, Modifier.size(20.dp))
+        }
     }
 }
 
@@ -517,23 +1861,21 @@ private fun SortButton(vm: BrowserViewModel, s: AppState) {
     var open by remember { mutableStateOf(false) }
     val tab = s.active
     Box {
-        Row(
-            Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(cs.surfaceContainerHigh)
-                .clickable { open = true }.padding(horizontal = 14.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Outlined.SwapVert, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
-            Text(stringResource(R.string.sort_button_label), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+        ActionTooltip(stringResource(R.string.sort_button_label)) {
+            Row(
+                Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(cs.surfaceContainerHigh)
+                    .clickable { open = true }.padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.SwapVert, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
+                Text(stringResource(R.string.sort_button_label), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+            }
         }
         DropdownMenu(open, { open = false }) {
             listOf(
-                SortKey.Name to stringResource(R.string.col_name),
-                SortKey.Modified to stringResource(R.string.col_date_modified),
-                SortKey.Type to stringResource(R.string.col_type),
-                SortKey.Size to stringResource(R.string.col_size),
-                SortKey.Tags to stringResource(R.string.col_tags),
-                SortKey.Permissions to stringResource(R.string.col_permissions),
-            ).forEach { (k, label) ->
+                SortKey.Name to "Name", SortKey.Modified to "Date modified", SortKey.Type to "Type", SortKey.Size to "Size",
+                SortKey.Tags to "Tags", SortKey.Permissions to "Permissions",
+            ).filter { (k, _) -> s.isSortKeyAvailable(k, tab.viewMode) }.forEach { (k, label) ->
                 DropdownMenuItem(
                     { Text(label) },
                     { vm.setSort(k, if (tab.sortKey == k) tab.sortAsc else true); open = false },
@@ -542,11 +1884,11 @@ private fun SortButton(vm: BrowserViewModel, s: AppState) {
             }
             HorizontalDivider()
             DropdownMenuItem(
-                { Text(stringResource(R.string.sort_ascending)) }, { vm.setSort(tab.sortKey, true); open = false },
+                { Text("Ascending") }, { vm.setSort(tab.sortKey, true); open = false },
                 leadingIcon = { if (tab.sortAsc) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
             )
             DropdownMenuItem(
-                { Text(stringResource(R.string.sort_descending)) }, { vm.setSort(tab.sortKey, false); open = false },
+                { Text("Descending") }, { vm.setSort(tab.sortKey, false); open = false },
                 leadingIcon = { if (!tab.sortAsc) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
             )
         }
@@ -562,71 +1904,87 @@ private fun OverflowMenu(
     hasDesktopCaption: Boolean = false,
     isCompactViewport: Boolean = false,
     showCompactNavItems: Boolean = false,
+    hasSubFilterRow: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
-    val virtual = FsPath.isReadOnly(s.active.path)
+    val virtual = FsPath.isReadOnly(s.active.path) || vm.isInTrash(s.active.path)
+    val moreTooltip = stringResource(R.string.tooltip_more_options)
+    val moreDesc = stringResource(R.string.action_more_options)
+    val focusCoord = LocalFocusCoordinator.current
+    val moreRequester = remember { FocusRequester() }
+    androidx.compose.runtime.SideEffect {
+        if (!hasSubFilterRow) focusCoord.activeToolbarLastRequester = moreRequester
+    }
+    androidx.compose.runtime.DisposableEffect(moreRequester) {
+        onDispose {
+            if (focusCoord.activeToolbarLastRequester === moreRequester) {
+                focusCoord.activeToolbarLastRequester = null
+            }
+        }
+    }
     fun check(on: Boolean): @Composable () -> Unit = { if (on) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) }
     Box {
-        IconButton(
-            { open = true },
-            Modifier.size(40.dp),
-            colors = IconButtonDefaults.iconButtonColors(contentColor = cs.onSurfaceVariant),
-        ) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.toolbar_more)) }
+        ActionTooltip(moreTooltip) {
+            IconButton(
+                { open = true },
+                Modifier.size(48.dp).focusRequester(moreRequester).focusRing(CircleShape),
+                colors = IconButtonDefaults.iconButtonColors(contentColor = cs.onSurfaceVariant),
+            ) { Icon(Icons.Outlined.MoreVert, moreDesc) }
+        }
         DropdownMenu(open, { open = false }) {
             if (showCompactNavItems) {
                 DropdownMenuItem(
-                    { Text(stringResource(R.string.toolbar_forward)) },
+                    { Text("Forward") },
                     { open = false; vm.forward() },
                     enabled = s.active.canGoForward,
                     trailingIcon = { Hint("Alt+→") },
                 )
                 DropdownMenuItem(
-                    { Text(if (s.dualPane) stringResource(R.string.toolbar_refresh_ctrl_r) else stringResource(R.string.toolbar_refresh_f5)) },
+                    { Text("Refresh") },
                     { open = false; vm.refresh() },
                     trailingIcon = { Hint(if (s.dualPane) "Ctrl+R" else "F5") },
                 )
                 HorizontalDivider()
             }
-            DropdownMenuItem({ Text(stringResource(R.string.action_new_folder)) }, { open = false; vm.requestNewItem(true) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+N") })
-            DropdownMenuItem({ Text(stringResource(R.string.action_new_text_file)) }, { open = false; vm.requestNewItem(false) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+M") })
-            DropdownMenuItem({ Text(stringResource(R.string.action_select_all)) }, { open = false; vm.selectAll() }, trailingIcon = { Hint("Ctrl+A") })
-            val pinTargets = s.active.selectedEntries(s.showHidden).filter { !it.isServer && !it.isShare && !FsPath.isZip(it.path) && !FsPath.isVirtual(it.path) }.map { it.path }
-                .ifEmpty { listOf(s.active.path).filter { !FsPath.isVirtual(it) && !FsPath.isZip(it) } }
+            DropdownMenuItem({ Text("New folder") }, { open = false; vm.requestNewItem(true) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+N") })
+            DropdownMenuItem({ Text("New text file") }, { open = false; vm.requestNewItem(false) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+M") })
+            DropdownMenuItem({ Text("Select all") }, { open = false; vm.selectAll() }, trailingIcon = { Hint("Ctrl+A") })
+            val pinTargets = s.active.selectedEntries(s.showHidden).filter { !it.isServer && !it.isShare && !FsPath.isZip(it.path) && !FsPath.isVirtual(it.path) && !vm.isInTrash(it.path) }.map { it.path }
+                .ifEmpty { listOf(s.active.path).filter { !FsPath.isVirtual(it) && !FsPath.isZip(it) && !vm.isInTrash(it) } }
             if (pinTargets.isNotEmpty()) {
                 val pinned = pinTargets.all { it in s.pins }
                 DropdownMenuItem(
-                    { Text(if (pinned) stringResource(R.string.action_unpin_from_sidebar) else stringResource(R.string.action_pin_to_sidebar)) },
+                    { Text(if (pinned) "Unpin from sidebar" else "Pin to sidebar") },
                     { open = false; vm.togglePins(pinTargets) },
                     trailingIcon = { Hint("Ctrl+B") },
                 )
             }
-            DropdownMenuItem({ Text(stringResource(R.string.action_batch_rename)) }, { open = false; vm.requestBatchRename() }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+R") })
-            DropdownMenuItem({ Text(stringResource(R.string.action_undo)) }, { open = false; vm.undo() }, enabled = s.canUndo, trailingIcon = { Hint("Ctrl+Z") })
-            DropdownMenuItem({ Text(stringResource(R.string.action_redo)) }, { open = false; vm.redo() }, enabled = s.canRedo, trailingIcon = { Hint("Ctrl+Y") })
+            DropdownMenuItem({ Text("Batch rename…") }, { open = false; vm.requestBatchRename() }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+R") })
+            DropdownMenuItem({ Text("Undo") }, { open = false; vm.undo() }, enabled = s.canUndo, trailingIcon = { Hint("Ctrl+Z") })
+            DropdownMenuItem({ Text("Redo") }, { open = false; vm.redo() }, enabled = s.canRedo, trailingIcon = { Hint("Ctrl+Y") })
             HorizontalDivider()
-            DropdownMenuItem({ Text(stringResource(R.string.action_show_hidden_files)) }, { open = false; vm.toggleHidden() }, leadingIcon = check(s.showHidden), trailingIcon = { Hint("Ctrl+H") })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_preview_pane)) }, { open = false; vm.togglePreview() }, leadingIcon = check(s.previewVisible), trailingIcon = { Hint("Alt+P") })
+            DropdownMenuItem({ Text("Show hidden files") }, { open = false; vm.toggleHidden() }, leadingIcon = check(s.showHidden), trailingIcon = { Hint("Ctrl+H") })
+            DropdownMenuItem({ Text("Preview pane") }, { open = false; vm.togglePreview() }, leadingIcon = check(s.previewVisible), trailingIcon = { Hint("Alt+P") })
             DropdownMenuItem(
-                { Text(stringResource(R.string.overflow_sidebar)) },
+                { Text("Sidebar") },
                 { open = false; if (isCompactViewport) vm.toggleCompactSidebar() else vm.toggleSidebar() },
                 leadingIcon = check(if (isCompactViewport) s.compactSidebarOpen else s.sidebarVisible),
                 trailingIcon = { Hint("Ctrl+\\") },
             )
-            DropdownMenuItem({ Text(stringResource(R.string.menu_status_bar)) }, { open = false; vm.toggleStatusBar() }, leadingIcon = check(s.statusBarVisible))
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_dual_pane)) }, { open = false; vm.toggleDualPane() }, leadingIcon = check(s.dualPane), trailingIcon = { Hint("Ctrl+4") })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_tags_column)) }, { open = false; vm.toggleTagsColumn() }, leadingIcon = check(s.tagsColumn))
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_perms_column)) }, { open = false; vm.togglePermsColumn() }, leadingIcon = check(s.permsColumn))
-            if (!hasDesktopCaption) {
-                DropdownMenuItem({ Text(stringResource(R.string.menu_hide_status_bar)) }, { open = false; vm.toggleHideStatusBar() }, leadingIcon = check(s.hideStatusBar))
-            }
+            DropdownMenuItem({ Text("Dual pane") }, { open = false; vm.toggleDualPane() }, leadingIcon = check(s.dualPane), trailingIcon = { Hint("Ctrl+4") })
+            HorizontalDivider()
+            DropdownMenuItem({ Text("New window") }, { open = false; vm.newWindow() }, trailingIcon = { Hint("Ctrl+N") })
+            DropdownMenuItem({ Text("Command palette…") }, { open = false; vm.openPalette() }, trailingIcon = { Hint("Ctrl+K") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_settings)) }, { open = false; vm.showSettings() }, trailingIcon = { Hint("Ctrl+,") })
+            DropdownMenuItem({ Text("Keyboard shortcuts") }, { open = false; vm.showDialog(Dialog.Shortcuts) }, trailingIcon = { Hint("F1") })
             if (showViewItems) {
                 HorizontalDivider()
                 listOf(
-                    ViewMode.Details to stringResource(R.string.overflow_view_details),
-                    ViewMode.List to stringResource(R.string.overflow_view_list),
-                    ViewMode.Grid to stringResource(R.string.overflow_view_grid),
-                    ViewMode.Columns to stringResource(R.string.overflow_view_columns),
+                    ViewMode.Details to stringResource(R.string.action_details_view),
+                    ViewMode.List to stringResource(R.string.action_list_view),
+                    ViewMode.Grid to stringResource(R.string.action_grid_view),
+                    ViewMode.Columns to stringResource(R.string.action_columns_view),
                 ).forEach { (m, label) ->
                     DropdownMenuItem(
                         { Text(label) },
@@ -638,11 +1996,13 @@ private fun OverflowMenu(
             if (showSortItems) {
                 HorizontalDivider()
                 listOf(
-                    SortKey.Name to stringResource(R.string.overflow_sort_by_name),
-                    SortKey.Modified to stringResource(R.string.overflow_sort_by_modified),
-                    SortKey.Type to stringResource(R.string.overflow_sort_by_type),
-                    SortKey.Size to stringResource(R.string.overflow_sort_by_size),
-                ).forEach { (k, label) ->
+                    SortKey.Name to "Sort by Name",
+                    SortKey.Modified to "Sort by Date modified",
+                    SortKey.Type to "Sort by Type",
+                    SortKey.Size to "Sort by Size",
+                    SortKey.Tags to "Sort by Tags",
+                    SortKey.Permissions to "Sort by Permissions",
+                ).filter { (k, _) -> s.isSortKeyAvailable(k, s.active.viewMode) }.forEach { (k, label) ->
                     DropdownMenuItem(
                         { Text(label) },
                         { open = false; vm.setSort(k, if (s.active.sortKey == k) s.active.sortAsc else true) },
@@ -650,29 +2010,11 @@ private fun OverflowMenu(
                     )
                 }
                 DropdownMenuItem(
-                    { Text(if (s.active.sortAsc) stringResource(R.string.overflow_sort_descending) else stringResource(R.string.overflow_sort_ascending)) },
+                    { Text(if (s.active.sortAsc) "Sort descending" else "Sort ascending") },
                     { open = false; vm.setSort(s.active.sortKey, !s.active.sortAsc) },
                     leadingIcon = { Box(Modifier.size(18.dp)) },
                 )
             }
-            HorizontalDivider()
-            DropdownMenuItem(
-                { Text(icuStringResource(R.string.overflow_theme_format, stringResource(s.theme.labelRes))) },
-                { vm.cycleTheme() },
-                leadingIcon = { Box(Modifier.size(18.dp)) },
-                trailingIcon = { Hint(stringResource(R.string.overflow_theme_hint)) },
-            )
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_zoom_in)) }, { vm.zoomBy(1) }, leadingIcon = { Box(Modifier.size(18.dp)) }, trailingIcon = { Hint("Ctrl+=") })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_zoom_out)) }, { vm.zoomBy(-1) }, leadingIcon = { Box(Modifier.size(18.dp)) }, trailingIcon = { Hint("Ctrl+-") })
-            DropdownMenuItem({ Text(icuStringResource(R.string.overflow_reset_zoom, (s.zoom * 100).toInt())) }, { open = false; vm.zoomBy(0) }, leadingIcon = { Box(Modifier.size(18.dp)) }, trailingIcon = { Hint("Ctrl+0") })
-            HorizontalDivider()
-            DropdownMenuItem({ Text(stringResource(R.string.action_new_window)) }, { open = false; vm.newWindow() }, trailingIcon = { Hint("Ctrl+N") })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_command_palette)) }, { open = false; vm.openPalette() }, trailingIcon = { Hint("Ctrl+K") })
-            DropdownMenuItem({ Text(stringResource(R.string.action_connect_to_server)) }, { open = false; vm.showConnectDialog() }, trailingIcon = { Hint("Ctrl+Shift+K") })
-            DropdownMenuItem({ Text(stringResource(R.string.palette_connect_onedrive)) }, { open = false; vm.showConnectOneDriveDialog() })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_default_handler)) }, { open = false; vm.showDefaultHandlerDialog() })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_keyboard_shortcuts)) }, { open = false; vm.showDialog(Dialog.Shortcuts) }, trailingIcon = { Hint("F1") })
-            DropdownMenuItem({ Text(stringResource(R.string.overflow_about_wayfinder)) }, { open = false; vm.showDialog(Dialog.About) })
         }
     }
 }

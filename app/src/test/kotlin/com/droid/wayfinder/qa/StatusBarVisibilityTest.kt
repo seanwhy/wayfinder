@@ -61,22 +61,22 @@ class StatusBarVisibilityTest {
         val density = Density(density = 2f, fontScale = 1f)
 
         // Non-DeX fullscreen mode (capTop == 0, statusTop == 56px = 28.dp):
-        // reserves 28.dp topInset above the 44.dp tab strip (total height = 72.dp).
+        // reserves 28.dp topInset above the 48.dp tab strip (total height = 76.dp).
         val fullscreen = computeCaptionMetrics(capTopPx = 0, statusTopPx = 56, cutoutTopPx = 0, startPx = 0, endPx = 0, density = density)
         assertEquals(28.dp, fullscreen.topInset)
-        assertEquals(72.dp, fullscreen.height)
+        assertEquals(76.dp, fullscreen.height)
 
         // Portrait punch-hole taller than status bar (statusTop == 56px, cutoutTop == 113px = 56.5.dp):
         // reserves max(statusTopPx, cutoutTopPx) so camera cutout never overlaps tabs.
         val cutout = computeCaptionMetrics(capTopPx = 0, statusTopPx = 56, cutoutTopPx = 113, startPx = 0, endPx = 0, density = density)
         assertEquals(56.5.dp, cutout.topInset)
-        assertEquals(100.5.dp, cutout.height)
+        assertEquals(104.5.dp, cutout.height)
 
         // Hidden system status bar in fullscreen mode (capTop == 0, statusTop == 0, cutoutTop == 113px):
         // collapses topInset to 0.dp so the tab strip reclaims the top edge.
         val hiddenStatus = computeCaptionMetrics(capTopPx = 0, statusTopPx = 0, cutoutTopPx = 113, startPx = 0, endPx = 0, density = density)
         assertEquals(0.dp, hiddenStatus.topInset)
-        assertEquals(44.dp, hiddenStatus.height)
+        assertEquals(48.dp, hiddenStatus.height)
 
         // Desktop / DeX caption bar mode (capTop == 96px = 48.dp, statusTop == 56px):
         // tabs live inside the caption bar with topInset = 0.dp and end inset for window controls.
@@ -105,10 +105,16 @@ class StatusBarVisibilityTest {
         // Bottom status bar starts visible ("1 item")
         rule.onNodeWithText("1 item").assertIsDisplayed()
 
-        // Toggle bottom "Status bar" OFF via Overflow menu ("More" -> "Status bar")
+        // Toggle bottom "Status bar" OFF via Overflow menu ("More" -> "Settings…" -> "Appearance" -> "Status bar")
         rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Settings…").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Appearance").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Status bar").performScrollTo().performClick()
         harness.settle()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Close").performClick()
         rule.waitForIdle()
 
         assertFalse(harness.s.statusBarVisible)
@@ -126,7 +132,7 @@ class StatusBarVisibilityTest {
         assertTrue(Settings(ApplicationProvider.getApplicationContext()).statusBarVisible)
         rule.onNodeWithText("1 item").assertIsDisplayed()
 
-        // Fullscreen mode offers "Hide system status bar" in both Overflow and Command Palette
+        // Fullscreen mode offers "Hide system status bar" in Settings -> Appearance and Command Palette
         val hideCmd = paletteCommands(harness.vm, harness.s, hasDesktopCaption = false).firstOrNull { it.name == "Hide system status bar" }
         assertNotNull("Expected 'Hide system status bar' in Command Palette when no desktop caption", hideCmd)
         assertNull(
@@ -134,10 +140,16 @@ class StatusBarVisibilityTest {
             paletteCommands(harness.vm, harness.s, hasDesktopCaption = true).firstOrNull { it.name == "Hide system status bar" },
         )
 
-        // Toggle ON via Overflow menu ("More" -> "Hide system status bar")
+        // Toggle ON via Settings -> Appearance ("Hide system status bar")
         rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Settings…").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Appearance").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Hide system status bar").performScrollTo().performClick()
         harness.settle()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Close").performClick()
         rule.waitForIdle()
 
         assertTrue(harness.s.hideStatusBar)
@@ -167,17 +179,20 @@ class StatusBarVisibilityTest {
     @Test
     fun desktopCaptionToolbarOmitsHideSystemStatusBarOption() {
         val harness = VmHarness().also { h = it }
+        harness.vm.showSettings(com.droid.wayfinder.data.SettingsSection.Appearance)
         rule.setContent {
             WayfinderTheme(false) {
-                Toolbar(harness.vm, harness.s, hasDesktopCaption = true)
+                com.droid.wayfinder.ui.SettingsDialog(
+                    vm = harness.vm,
+                    s = harness.s,
+                    initialSection = com.droid.wayfinder.data.SettingsSection.Appearance,
+                    hasDesktopCaption = true,
+                )
             }
         }
         rule.waitForIdle()
 
-        rule.onNodeWithContentDescription("More").performClick()
-        rule.waitForIdle()
-
-        rule.onNodeWithText("Status bar").assertIsDisplayed()
+        rule.onNodeWithText("Status bar").performScrollTo().assertIsDisplayed()
         rule.onAllNodesWithText("Hide system status bar").assertCountEquals(0)
     }
 }

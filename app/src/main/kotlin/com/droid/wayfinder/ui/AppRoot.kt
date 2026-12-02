@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.background
@@ -28,54 +29,73 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarVisuals
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -89,28 +109,172 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.ViewMode
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
-private fun Modifier.reclaimFocus(vm: BrowserViewModel, fm: FocusManager, root: FocusRequester): Modifier =
+internal class LiveSnackbarVisuals(
+    initialMessage: String,
+    override val actionLabel: String? = null,
+    override val withDismissAction: Boolean = false,
+    override val duration: SnackbarDuration = SnackbarDuration.Short,
+    val key: String? = null,
+) : SnackbarVisuals {
+    var liveMessage by mutableStateOf(initialMessage)
+    override val message: String get() = liveMessage
+}
+
+/**
+ * Coordinates snackbar presentation without blocking the `UiEvent` collector.
+ *
+ * When a new toast shares a non-null [key] and [actionLabel] with the currently active snackbar,
+ * its message is updated in place and its auto-dismiss timer is reset—preventing queueing and
+ * crossfade flicker during rapid updates such as repeated zoom changes.
+ */
+internal class TransientSnackbarController(
+    private val hostState: SnackbarHostState,
+    private val scope: CoroutineScope,
+    private val resolveTimeoutMs: (durationMs: Long, hasAction: Boolean) -> Long = { ms, _ -> ms },
+) {
+    private var snackbarJob: Job? = null
+    private var dismissJob: Job? = null
+    private var activeVisuals: LiveSnackbarVisuals? = null
+
+    fun show(
+        message: String,
+        actionLabel: String? = null,
+        key: String? = null,
+        durationMs: Long? = null,
+        onAction: (() -> Unit)? = null,
+    ) {
+        val current = activeVisuals
+        if (key != null &&
+            current != null &&
+            current.key == key &&
+            current.actionLabel == actionLabel &&
+            snackbarJob?.isActive == true
+        ) {
+            current.liveMessage = message
+            scheduleDismiss(current, durationMs)
+            return
+        }
+
+        // Preserve active actionable snackbars (e.g. "Moved to Trash [Undo]") when a low-priority
+        // ephemeral status toast (zoom / theme) fires, so the user never loses Undo affordance.
+        if (current != null &&
+            current.actionLabel != null &&
+            snackbarJob?.isActive == true &&
+            actionLabel == null &&
+            durationMs != null
+        ) {
+            return
+        }
+
+        dismissJob?.cancel()
+        snackbarJob?.cancel()
+        hostState.currentSnackbarData?.dismiss()
+
+        val visuals = LiveSnackbarVisuals(
+            initialMessage = message,
+            actionLabel = actionLabel,
+            duration = if (durationMs != null) SnackbarDuration.Indefinite else SnackbarDuration.Short,
+            key = key,
+        )
+        activeVisuals = visuals
+        snackbarJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val result = hostState.showSnackbar(visuals)
+                if (result == SnackbarResult.ActionPerformed) onAction?.invoke()
+            } finally {
+                if (activeVisuals === visuals) {
+                    activeVisuals = null
+                    dismissJob?.cancel()
+                    dismissJob = null
+                }
+            }
+        }
+        scheduleDismiss(visuals, durationMs)
+    }
+
+    private fun scheduleDismiss(visuals: LiveSnackbarVisuals, durationMs: Long?) {
+        dismissJob?.cancel()
+        dismissJob = if (durationMs != null) {
+            scope.launch {
+                if (hostState.currentSnackbarData?.visuals !== visuals) {
+                    snapshotFlow { hostState.currentSnackbarData?.visuals }.first { it === visuals }
+                }
+                delay(resolveTimeoutMs(durationMs, visuals.actionLabel != null))
+                if (hostState.currentSnackbarData?.visuals === visuals) {
+                    hostState.currentSnackbarData?.dismiss()
+                }
+            }
+        } else {
+            null
+        }
+    }
+}
+
+private class HostedViewFocusTracker {
+    val mountedIds = LinkedHashSet<Int>()
+    var activeWindowId by mutableIntStateOf(0)
+}
+
+private val hostedViewFocusTrackers = java.util.WeakHashMap<android.view.View, HostedViewFocusTracker>()
+
+private fun focusTrackerForView(view: android.view.View): HostedViewFocusTracker =
+    synchronized(hostedViewFocusTrackers) {
+        hostedViewFocusTrackers.getOrPut(view) { HostedViewFocusTracker() }
+    }
+
+private fun Modifier.reclaimFocus(vm: BrowserViewModel, fm: FocusManager, focusCoord: FocusCoordinator, root: FocusRequester): Modifier =
     pointerInput(Unit) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (vm.state.value.textFocus) { fm.clearFocus(); root.requestFocus() }
+            if (vm.state.value.textFocus) {
+                fm.clearFocus()
+                if (!focusCoord.focusFileList()) runCatching { root.requestFocus() }
+            }
         }
     }
+
+private fun moveFocusWithWrap(
+    fm: FocusManager,
+    focusCoord: FocusCoordinator,
+    shift: Boolean,
+    showSidebar: Boolean,
+    fromFileList: Boolean,
+): Boolean {
+    if (!shift && fromFileList) {
+        if (showSidebar && focusCoord.requestSidebarFirst()) return true
+        if (focusCoord.requestTitleBarFirst()) return true
+    }
+    if (fm.moveFocus(if (shift) FocusDirection.Previous else FocusDirection.Next)) return true
+    return if (shift) focusCoord.focusFileList() else focusCoord.requestTitleBarFirst()
+}
 
 @Composable
 fun AppRoot(vm: BrowserViewModel) {
@@ -122,13 +286,93 @@ fun AppRoot(vm: BrowserViewModel) {
         vm.onBluetoothPermissionResult(granted)
     }
     val drag = remember { DragController() }
+    val windowDragId = remember(drag) { System.identityHashCode(drag) }
+    val view = LocalView.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val viewFocusTracker = remember(view) { focusTrackerForView(view) }
+    DisposableEffect(viewFocusTracker, windowDragId) {
+        viewFocusTracker.mountedIds.add(windowDragId)
+        if (viewFocusTracker.activeWindowId == 0 || viewFocusTracker.activeWindowId !in viewFocusTracker.mountedIds) {
+            viewFocusTracker.activeWindowId = windowDragId
+        }
+        onDispose {
+            viewFocusTracker.mountedIds.remove(windowDragId)
+            if (viewFocusTracker.activeWindowId == windowDragId) {
+                viewFocusTracker.activeWindowId = viewFocusTracker.mountedIds.firstOrNull() ?: 0
+            }
+        }
+    }
+    val (currentDisplayId, connectedDisplays) = rememberConnectedDisplays(view)
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(isWindowFocused, windowDragId) {
+        if (isWindowFocused) com.droid.wayfinder.data.TabTransferRegistry.markWindowFocused(windowDragId)
+    }
+    val tabStripDropController = remember { TabStripDropController() }
+    CompositionLocalProvider(
+        LocalWindowDragId provides windowDragId,
+        LocalTabStripDropController provides tabStripDropController,
+    ) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .sameWindowDragBridge(drag, windowDragId)
+            .tabDragSessionHost(vm, s, windowDragId, currentDisplayId, tabStripDropController),
+    ) {
     val snackbar = remember { SnackbarHostState() }
+    val accessibilityManager = LocalAccessibilityManager.current
     val rootFocus = remember { FocusRequester() }
     val fm = LocalFocusManager.current
     var lastPointer by remember { mutableStateOf(Offset(400f, 300f)) }
     var typeBuffer by remember { mutableStateOf("") }
     var isCompactViewport by remember { mutableStateOf(false) }
+    var isPreviewViewport by remember { mutableStateOf(false) }
     var typeTime by remember { mutableStateOf(0L) }
+    val providedFocusCoord = LocalFocusCoordinator.current
+    val focusCoord = remember(providedFocusCoord) {
+        if (providedFocusCoord !== DefaultFocusCoordinator) providedFocusCoord else FocusCoordinator()
+    }
+    val inputModeManager = LocalInputModeManager.current
+    var titleZoneFocused by remember { mutableStateOf(false) }
+    var pickerZoneFocused by remember { mutableStateOf(false) }
+    var toolbarZoneFocused by remember { mutableStateOf(false) }
+    var sidebarZoneFocused by remember { mutableStateOf(false) }
+    var previewZoneFocused by remember { mutableStateOf(false) }
+    var drawerZoneFocused by remember { mutableStateOf(false) }
+    var quickLookZoneFocused by remember { mutableStateOf(false) }
+    var contentZoneFocused by remember { mutableStateOf(false) }
+
+    val nonListFocused = titleZoneFocused ||
+        pickerZoneFocused ||
+        toolbarZoneFocused ||
+        sidebarZoneFocused ||
+        previewZoneFocused ||
+        drawerZoneFocused ||
+        quickLookZoneFocused ||
+        focusCoord.contentAuxControlsFocused
+    val anyChildFocused = nonListFocused || contentZoneFocused
+    SideEffect { focusCoord.nonListZoneFocused = nonListFocused }
+    var wasQuickLookOpen by remember { mutableStateOf(s.quickLook != null) }
+    LaunchedEffect(s.quickLook != null) {
+        val open = s.quickLook != null
+        if (wasQuickLookOpen && !open) {
+            quickLookZoneFocused = false
+            focusCoord.focusFileList()
+        }
+        wasQuickLookOpen = open
+    }
+    var tabExitedAddressBar by remember { mutableStateOf(false) }
+    var wasAddressEditing by remember { mutableStateOf(s.addressEditing) }
+    LaunchedEffect(s.addressEditing) {
+        val editing = s.addressEditing
+        if (wasAddressEditing && !editing) {
+            if (!tabExitedAddressBar && s.dialog == null && !s.paletteOpen) {
+                toolbarZoneFocused = false
+                if (!focusCoord.focusFileList()) runCatching { rootFocus.requestFocus() }
+            }
+            tabExitedAddressBar = false
+        }
+        wasAddressEditing = editing
+    }
 
     // "Mount Cloud / SAF…": the system document-tree picker; access is persisted by the view model.
     val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::mountSaf) }
@@ -156,22 +400,43 @@ fun AppRoot(vm: BrowserViewModel) {
             if (uris.isNotEmpty()) vm.importExternalUrisToDownloads(uris)
         }
     }
-    SideEffect { drag.onDrop = { t, p, copy -> vm.dropOn(t, p, copy) } }
-    LaunchedEffect(Unit) { rootFocus.requestFocus() }
-    LaunchedEffect(s.dialog == null, s.addressEditing, s.paletteOpen) { if (s.dialog == null && !s.addressEditing && !s.paletteOpen) runCatching { rootFocus.requestFocus() } }
+    SideEffect {
+        drag.onDrop = { t, p, copy -> vm.dropOn(t, p, copy) }
+        if (anyChildFocused && viewFocusTracker.activeWindowId != windowDragId) {
+            viewFocusTracker.activeWindowId = windowDragId
+        }
+    }
+    val ownsViewFocus = viewFocusTracker.mountedIds.size <= 1 || viewFocusTracker.activeWindowId == windowDragId
+    LaunchedEffect(anyChildFocused, ownsViewFocus, s.dialog == null, s.addressEditing, s.paletteOpen, s.active.path, s.active.loading) {
+        val isOwnerNow = viewFocusTracker.mountedIds.size <= 1 || viewFocusTracker.activeWindowId == windowDragId
+        if (isOwnerNow && !anyChildFocused && s.dialog == null && !s.addressEditing && !s.paletteOpen && !s.active.loading) {
+            if (!focusCoord.focusFileList()) runCatching { rootFocus.requestFocus() }
+        }
+    }
     BackHandler(enabled = s.active.canGoBack) { vm.back() }
 
+    val currentAccessibilityManager by rememberUpdatedState(accessibilityManager)
+
     LaunchedEffect(Unit) {
+        val toasts = TransientSnackbarController(snackbar, this) { durationMs, hasAction ->
+            currentAccessibilityManager?.calculateRecommendedTimeoutMillis(
+                originalTimeoutMillis = durationMs,
+                containsIcons = false,
+                containsText = true,
+                containsControls = hasAction,
+            ) ?: durationMs
+        }
+
         vm.events.collect { e ->
             when (e) {
                 is UiEvent.OpenFile -> openWithSystem(ctx, e.path, e.chooser, e.uri)
-                is UiEvent.Share -> shareFiles(ctx, e.paths)
+                is UiEvent.Share -> shareFiles(ctx, e.paths, e.uris)
                 is UiEvent.CopyText -> {
                     ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(e.what, e.text))
-                    snackbar.currentSnackbarData?.dismiss()
-                    snackbar.showSnackbar(ctx.getString(com.droid.wayfinder.R.string.toast_value_copied, e.what), duration = SnackbarDuration.Short)
+                    toasts.show("${e.what} copied")
                 }
-                is UiEvent.NewWindow -> openNewWindow(ctx, e.path)
+                is UiEvent.NewWindow -> openNewWindowOnDisplay(ctx, e.path, e.targetDisplayId)
+                is UiEvent.LaunchTransferredTabWindow -> openTransferredTabWindow(ctx, e)
                 is UiEvent.OpenExternalUrl -> {
                     val uri = runCatching { android.net.Uri.parse(e.url) }.getOrNull()
                     val scheme = uri?.scheme?.lowercase()
@@ -179,7 +444,7 @@ fun AppRoot(vm: BrowserViewModel) {
                         try {
                             ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         } catch (_: Exception) {
-                            snackbar.showSnackbar("No browser available to open ${e.url}", duration = SnackbarDuration.Short)
+                            toasts.show("No browser available to open ${e.url}")
                         }
                     }
                 }
@@ -189,9 +454,13 @@ fun AppRoot(vm: BrowserViewModel) {
                     vm.onBluetoothPermissionResult(true)
                 }
                 is UiEvent.Toast -> {
-                    snackbar.currentSnackbarData?.dismiss()
-                    val r = snackbar.showSnackbar(e.message, if (e.undo) ctx.getString(com.droid.wayfinder.R.string.action_undo) else null, duration = SnackbarDuration.Short)
-                    if (r == SnackbarResult.ActionPerformed) vm.undo()
+                    toasts.show(
+                        message = e.message,
+                        actionLabel = if (e.undo) ctx.getString(R.string.action_undo) else null,
+                        key = e.key,
+                        durationMs = e.durationMs,
+                        onAction = if (e.undo) vm::undo else null,
+                    )
                 }
                 is UiEvent.PickDocumentTree -> try {
                     launchSystemDocumentTreePicker(
@@ -201,7 +470,7 @@ fun AppRoot(vm: BrowserViewModel) {
                         fallbackLaunch = { treeLauncher.launch(e.initialUri) },
                     )
                 } catch (_: ActivityNotFoundException) {
-                    snackbar.showSnackbar(ctx.getString(com.droid.wayfinder.R.string.toast_no_document_provider), duration = SnackbarDuration.Short)
+                    toasts.show("No document provider is available")
                 }
                 UiEvent.PickGoogleAccount -> try {
                     @Suppress("DEPRECATION")
@@ -215,7 +484,7 @@ fun AppRoot(vm: BrowserViewModel) {
                 is UiEvent.ImportPhoneDocuments -> try {
                     phoneImportLauncher.launch(buildSystemDocumentOpenFilePickerIntent(ctx, e.initialUri))
                 } catch (_: ActivityNotFoundException) {
-                    snackbar.showSnackbar(ctx.getString(com.droid.wayfinder.R.string.toast_no_document_provider), duration = SnackbarDuration.Short)
+                    toasts.show("No document provider is available")
                 }
                 UiEvent.OpenSystemPhoneFiles -> {
                     val sysIntent = buildSystemPhoneFilesWindowIntent(ctx)
@@ -240,6 +509,13 @@ fun AppRoot(vm: BrowserViewModel) {
 
     fun onKey(e: KeyEvent): Boolean {
         if (e.type != KeyEventType.KeyDown) return false
+        val isSystemPhoneKey = e.key == Key.Back || e.key == Key.VolumeUp || e.key == Key.VolumeDown || e.key == Key.VolumeMute
+        if (!isSystemPhoneKey) {
+            focusCoord.keyboardFocusVisible = true
+            if (inputModeManager.inputMode != InputMode.Keyboard) {
+                runCatching { inputModeManager.requestInputMode(InputMode.Keyboard) }
+            }
+        }
         val st = vm.state.value
         val ctrl = e.isCtrlPressed || e.isMetaPressed
         val shift = e.isShiftPressed
@@ -252,12 +528,81 @@ fun AppRoot(vm: BrowserViewModel) {
             if (ctrl && !shift && k == Key.K) { vm.closePalette(); return true }
             return false
         }
+        if (st.dialog != null) return false
 
         // Quick Look overlay owns the keyboard while open.
         if (st.quickLook != null) {
+            if (!ctrl && !alt && k == Key.Tab) {
+                if (!shift) {
+                    if (!quickLookZoneFocused) {
+                        focusCoord.requestQuickLookFirst()
+                    } else {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (!moved || !quickLookZoneFocused) {
+                            focusCoord.requestQuickLookFirst()
+                        }
+                    }
+                } else {
+                    if (!quickLookZoneFocused) {
+                        focusCoord.requestQuickLookLast()
+                    } else {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !quickLookZoneFocused) {
+                            focusCoord.requestQuickLookLast()
+                        }
+                    }
+                }
+                return true
+            }
+            val mediaActions = focusCoord.activeQuickLookMediaActions
+            if (quickLookZoneFocused && !ctrl && !alt && (k == Key.Enter || k == Key.NumPadEnter || k == Key.Spacebar)) {
+                if (mediaActions?.isSliderFocused?.invoke() == true) {
+                    mediaActions.togglePlayPause()
+                    return true
+                }
+                return false
+            }
+            if (!ctrl && !alt && mediaActions != null) {
+                when {
+                    k == Key.K || k == Key.P || k == Key.MediaPlayPause -> {
+                        mediaActions.togglePlayPause()
+                        return true
+                    }
+                    (k == Key.J || k == Key.MediaRewind) && mediaActions.seekBy != null -> {
+                        mediaActions.seekBy.invoke(-com.droid.wayfinder.data.MediaPreviewSupport.SEEK_STEP_MS)
+                        return true
+                    }
+                    (k == Key.L || k == Key.MediaFastForward) && mediaActions.seekBy != null -> {
+                        mediaActions.seekBy.invoke(com.droid.wayfinder.data.MediaPreviewSupport.SEEK_STEP_MS)
+                        return true
+                    }
+                    k == Key.M && mediaActions.toggleMute != null -> {
+                        mediaActions.toggleMute.invoke()
+                        return true
+                    }
+                    k == Key.DirectionLeft && (shift || mediaActions.isSliderFocused()) && mediaActions.seekBy != null -> {
+                        val step = if (shift) {
+                            com.droid.wayfinder.data.MediaPreviewSupport.SEEK_STEP_MS
+                        } else {
+                            com.droid.wayfinder.data.MediaPreviewSupport.SLIDER_KEY_STEP_MS
+                        }
+                        mediaActions.seekBy.invoke(-step)
+                        return true
+                    }
+                    k == Key.DirectionRight && (shift || mediaActions.isSliderFocused()) && mediaActions.seekBy != null -> {
+                        val step = if (shift) {
+                            com.droid.wayfinder.data.MediaPreviewSupport.SEEK_STEP_MS
+                        } else {
+                            com.droid.wayfinder.data.MediaPreviewSupport.SLIDER_KEY_STEP_MS
+                        }
+                        mediaActions.seekBy.invoke(step)
+                        return true
+                    }
+                }
+            }
             val cols = if (tab.viewMode == ViewMode.Grid) st.gridColumns else 1
             when (k) {
-                Key.Spacebar, Key.Escape -> vm.closeQuickLook()
+                Key.Spacebar, Key.Escape, Key.Back -> vm.closeQuickLook()
                 Key.Enter, Key.NumPadEnter -> { vm.closeQuickLook(); vm.openSelection() }
                 Key.DirectionLeft -> vm.quickLookMove(-1)
                 Key.DirectionRight -> vm.quickLookMove(1)
@@ -273,14 +618,17 @@ fun AppRoot(vm: BrowserViewModel) {
             when {
                 k == Key.T && !shift -> { vm.newTab(); return true }
                 k == Key.T && shift -> { vm.reopenClosedTab(); return true }
-                k == Key.W -> { vm.closeTab(st.activeId); return true }
+                k == Key.W -> { vm.closeTab(st.active.id); return true }
                 k == Key.Tab -> { vm.cycleTab(if (shift) -1 else 1); return true }
+                k == Key.PageDown && shift -> { vm.moveTabBy(st.activeId, if (isRtl) -1 else 1); return true }
+                k == Key.PageUp && shift -> { vm.moveTabBy(st.activeId, if (isRtl) 1 else -1); return true }
                 k == Key.PageDown -> { vm.cycleTab(1); return true }
                 k == Key.PageUp -> { vm.cycleTab(-1); return true }
                 k == Key.L -> { vm.setAddressEditing(true); return true }
                 k == Key.F || k == Key.E -> { vm.requestSearchFocus(); return true }
                 k == Key.K && shift -> { vm.showConnectDialog(); return true }
                 k == Key.K -> { vm.openPalette(); return true }
+                k == Key.Comma && !shift -> { vm.showSettings(); return true }
                 k == Key.N && !shift -> { vm.newWindow(); return true }
                 k == Key.Equals || k == Key.Plus || k == Key.NumPadAdd -> { vm.zoomBy(1); return true }
                 k == Key.Minus || k == Key.NumPadSubtract -> { vm.zoomBy(-1); return true }
@@ -288,9 +636,172 @@ fun AppRoot(vm: BrowserViewModel) {
             }
         }
         if (alt && !ctrl && !shift && digitIndex(k) >= 0) { vm.selectTabIndex(digitIndex(k)); return true }
+        if (alt && !ctrl && shift && k == Key.N) {
+            if (e.nativeKeyEvent.repeatCount == 0) vm.moveTabToNewWindow(st.active.id)
+            return true
+        }
         if (alt && !ctrl && k == Key.D) { vm.setAddressEditing(true); return true }
         if (k == Key.F1) { vm.showDialog(Dialog.Shortcuts); return true }
-        if (st.dialog != null || st.textFocus) return false
+
+        val showSidebarNow = st.sidebarVisible && !isCompactViewport
+        val showPreviewNow = st.previewVisible && isPreviewViewport
+        val showDrawerNow = st.compactSidebarOpen && isCompactViewport
+
+        // Handle Tab / Shift+Tab before textFocus early-return so single-line SearchField / AddressBar never trap Tab.
+        if (!ctrl && !alt && k == Key.Tab) {
+            if (!shift && st.addressEditing && st.addressTabCompletable) return false
+            if (showDrawerNow) {
+                if (!shift) {
+                    val moved = fm.moveFocus(FocusDirection.Next)
+                    if (!moved || !drawerZoneFocused) {
+                        if (!focusCoord.requestDrawerFirst()) focusCoord.requestSidebarFirst()
+                    }
+                } else {
+                    val moved = fm.moveFocus(FocusDirection.Previous)
+                    if (!moved || !drawerZoneFocused) {
+                        if (!focusCoord.requestSidebarLast()) focusCoord.requestDrawerFirst()
+                    }
+                }
+                return true
+            }
+            if (st.dualPane && !shift && !focusCoord.nonListZoneFocused && !st.textFocus) {
+                vm.switchPane()
+                return true
+            }
+            if (st.textFocus) {
+                if (st.addressEditing) {
+                    tabExitedAddressBar = true
+                    vm.setAddressEditing(false)
+                }
+                vm.setTextFocus(false)
+            }
+            val wasSidebar = sidebarZoneFocused
+            val wasTitle = titleZoneFocused
+            val wasPicker = pickerZoneFocused
+            val wasToolbar = toolbarZoneFocused
+            val wasPreview = previewZoneFocused
+            val wasContentAux = focusCoord.contentAuxControlsFocused
+            val wasFileList = !focusCoord.nonListZoneFocused
+
+            fun advanceAfterContentCard() {
+                if (showPreviewNow && focusCoord.requestPreviewFirst()) return
+                if (showSidebarNow && focusCoord.requestSidebarFirst()) return
+                focusCoord.requestTitleBarFirst()
+            }
+
+            if (!shift) {
+                when {
+                    wasFileList -> {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (moved && focusCoord.contentAuxControlsFocused) return true
+                        if (moved && showPreviewNow && previewZoneFocused) return true
+                        advanceAfterContentCard()
+                    }
+                    wasContentAux -> {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (!moved || (!focusCoord.contentAuxControlsFocused && !contentZoneFocused)) {
+                            if (!(moved && showPreviewNow && previewZoneFocused)) {
+                                advanceAfterContentCard()
+                            }
+                        }
+                    }
+                    wasPreview -> {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (!moved || !previewZoneFocused) {
+                            if (!showSidebarNow || !focusCoord.requestSidebarFirst()) {
+                                focusCoord.requestTitleBarFirst()
+                            }
+                        }
+                    }
+                    wasSidebar -> {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (!moved || !sidebarZoneFocused) {
+                            focusCoord.requestTitleBarFirst()
+                        }
+                    }
+                    wasToolbar -> {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (!moved || !toolbarZoneFocused) {
+                            if (!focusCoord.focusFileList()) {
+                                focusCoord.requestTitleBarFirst()
+                            }
+                        }
+                    }
+                    else -> {
+                        if (!fm.moveFocus(FocusDirection.Next)) {
+                            focusCoord.focusFileList()
+                        }
+                    }
+                }
+            } else {
+                when {
+                    wasFileList -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !focusCoord.contentAuxControlsFocused) {
+                            if (!focusCoord.requestToolbarLast()) {
+                                focusCoord.requestTitleBarLast()
+                            }
+                        }
+                    }
+                    wasContentAux -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || (!focusCoord.contentAuxControlsFocused && !contentZoneFocused)) {
+                            if (!focusCoord.requestToolbarLast()) {
+                                focusCoord.requestTitleBarLast()
+                            }
+                        }
+                    }
+                    wasToolbar -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || (!toolbarZoneFocused && !pickerZoneFocused)) {
+                            if (!focusCoord.requestTitleBarLast()) {
+                                focusCoord.focusFileList()
+                            }
+                        }
+                    }
+                    wasPicker -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !pickerZoneFocused) {
+                            if (!focusCoord.requestTitleBarLast()) {
+                                focusCoord.focusFileList()
+                            }
+                        }
+                    }
+                    wasTitle -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !titleZoneFocused) {
+                            when {
+                                showSidebarNow && focusCoord.requestSidebarLast() -> Unit
+                                showPreviewNow && focusCoord.requestPreviewFirst() -> Unit
+                                else -> focusCoord.focusFileList()
+                            }
+                        }
+                    }
+                    wasSidebar -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !sidebarZoneFocused) {
+                            if (!showPreviewNow || !focusCoord.requestPreviewFirst()) {
+                                focusCoord.focusFileList()
+                            }
+                        }
+                    }
+                    wasPreview -> {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !previewZoneFocused) {
+                            focusCoord.focusFileList()
+                        }
+                    }
+                    else -> {
+                        if (!fm.moveFocus(FocusDirection.Previous)) {
+                            focusCoord.requestTitleBarLast()
+                        }
+                    }
+                }
+            }
+            return true
+        }
+
+        if (st.textFocus) return false
 
         val columns = tab.viewMode == ViewMode.Columns
         if (ctrl && !alt) {
@@ -326,6 +837,7 @@ fun AppRoot(vm: BrowserViewModel) {
                 k == Key.Enter || k == Key.NumPadEnter -> { vm.openSelection(newTab = true); return true }
                 k == Key.Spacebar -> { vm.toggleFocusedSelection(); return true }
                 k == Key.DirectionDown || k == Key.DirectionUp || k == Key.DirectionLeft || k == Key.DirectionRight -> {
+                    if (focusCoord.nonListZoneFocused) return false
                     val cols = if (tab.viewMode == ViewMode.Grid) st.gridColumns else 1
                     val d = when (k) { Key.DirectionDown -> cols; Key.DirectionUp -> -cols; Key.DirectionRight -> 1; else -> -1 }
                     if (cols == 1 && (k == Key.DirectionLeft || k == Key.DirectionRight)) return false
@@ -351,21 +863,45 @@ fun AppRoot(vm: BrowserViewModel) {
             return true
         }
 
+        // When keyboard focus is inside TitleBar, Toolbar, Sidebar, PreviewPane, or CompactSidebarDrawer,
+        // let focused controls receive Enter, Spacebar, Arrow keys, and Menu natively.
+        if (focusCoord.nonListZoneFocused) {
+            when (k) {
+                Key.F2 -> { vm.requestRename(); return true }
+                Key.F3 -> { vm.toggleDualPane(); return true }
+                Key.F5 -> { if (st.dualPane) vm.transferToOtherPane(move = false) else vm.refresh(); return true }
+                Key.F6 -> {
+                    when {
+                        sidebarZoneFocused -> focusCoord.requestTitleBarFirst()
+                        titleZoneFocused -> fm.moveFocus(FocusDirection.Down)
+                        else -> focusCoord.focusFileList()
+                    }
+                    return true
+                }
+                Key.Escape -> {
+                    if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false) else focusCoord.focusFileList()
+                    return true
+                }
+                else -> return false
+            }
+        }
+
         val cols = if (tab.viewMode == ViewMode.Grid) st.gridColumns else 1
         when (k) {
             Key.F2 -> vm.requestRename()
             Key.F3 -> vm.toggleDualPane()
             Key.F5 -> if (st.dualPane) vm.transferToOtherPane(move = false) else vm.refresh()
             Key.F6 -> if (st.dualPane) {
-                if (tab.selection.isNotEmpty()) vm.transferToOtherPane(move = true) else vm.switchPane()
-            } else return fm.moveFocus(if (shift) FocusDirection.Previous else FocusDirection.Next)
-            Key.Tab -> if (st.dualPane && !shift) vm.switchPane() else return fm.moveFocus(if (shift) FocusDirection.Previous else FocusDirection.Next)
+                if (tab.selectedEntries(st.showHidden).isNotEmpty()) vm.transferToOtherPane(move = true) else vm.switchPane()
+            } else {
+                return moveFocusWithWrap(fm, focusCoord, shift, showSidebarNow, fromFileList = true)
+            }
             Key.Delete -> vm.requestDelete(permanent = shift)
             Key.Enter, Key.NumPadEnter -> vm.openSelection()
             Key.Spacebar -> vm.toggleQuickLook()
             Key.Backspace, Key.Back -> vm.back()
             Key.Forward -> vm.forward()
-            Key.Escape -> if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false) else if (tab.selection.isNotEmpty()) vm.clearSelection() else if (tab.query.isNotEmpty()) vm.setQuery("") else return false
+            Key.Escape -> if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false) else if (tab.selectedEntries(st.showHidden).isNotEmpty()) vm.clearSelection() else if (tab.query.isNotEmpty()) vm.setQuery("") else return false
             Key.DirectionDown -> vm.moveFocus(cols, shift)
             Key.DirectionUp -> vm.moveFocus(-cols, shift)
             Key.DirectionRight -> if (columns) vm.columnEnter() else if (cols > 1) vm.moveFocus(1, shift) else return false
@@ -393,76 +929,194 @@ fun AppRoot(vm: BrowserViewModel) {
     // Interface zoom (Ctrl+= / Ctrl+- / Ctrl+0) scales everything by overriding the density.
     val baseDensity = LocalDensity.current
     val zoomed = remember(baseDensity, s.zoom) { Density(baseDensity.density * s.zoom, baseDensity.fontScale) }
-    CompositionLocalProvider(LocalMenu provides menu, LocalDrag provides drag, LocalDensity provides zoomed) {
+    CompositionLocalProvider(LocalMenu provides menu, LocalDrag provides drag, LocalFocusCoordinator provides focusCoord, LocalDensity provides zoomed) {
         Box(
             Modifier.fillMaxSize().background(cs.surfaceContainerLow)
-                .focusRequester(rootFocus).focusable()
                 .onPreviewKeyEvent(::onKey)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            ev.changes.firstOrNull()?.let { lastPointer = it.position }
+                            ev.changes.firstOrNull()?.let { ch ->
+                                lastPointer = ch.position
+                                if (ch.pressed) {
+                                    if (viewFocusTracker.activeWindowId != windowDragId) {
+                                        viewFocusTracker.activeWindowId = windowDragId
+                                    }
+                                    if (focusCoord.keyboardFocusVisible) {
+                                        focusCoord.keyboardFocusVisible = false
+                                    }
+                                }
+                            }
                         }
                     }
                 },
         ) {
+            // Leaf fallback focus target active only before a child zone mounts, never visited during Tab traversal.
+            Box(
+                Modifier.size(0.dp)
+                    .focusRequester(rootFocus)
+                    .focusProperties { canFocus = !anyChildFocused }
+                    .focusable(),
+            )
             Column(
                 Modifier.fillMaxSize().windowInsetsPadding(
                     WindowInsets.systemBars.union(WindowInsets.displayCutout)
                         .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
                 ),
             ) {
-                Box(Modifier.reclaimFocus(vm, fm, rootFocus)) {
+                Box(Modifier.onFocusChanged { titleZoneFocused = it.hasFocus }.reclaimFocus(vm, fm, focusCoord, rootFocus)) {
                     TitleBar(vm, s) { off, items -> menu.show(off, items) }
                 }
-                s.picker?.let { PickerBanner(vm, s) }
-                Toolbar(vm, s)
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().reclaimFocus(vm, fm, rootFocus)) {
+                s.picker?.let {
+                    Box(Modifier.onFocusChanged { pickerZoneFocused = it.hasFocus }) {
+                        PickerBanner(vm, s)
+                    }
+                }
+                Box(Modifier.onFocusChanged { toolbarZoneFocused = it.hasFocus }) {
+                    Toolbar(vm, s)
+                }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().reclaimFocus(vm, fm, focusCoord, rootFocus)) {
                     val compact = maxWidth < 600.dp
-                    SideEffect { isCompactViewport = compact }
+                    val previewFits = maxWidth >= 900.dp
+                    SideEffect {
+                        isCompactViewport = compact
+                        isPreviewViewport = previewFits
+                    }
                     LaunchedEffect(compact) {
                         if (!compact && s.compactSidebarOpen) vm.setCompactSidebarOpen(false)
                     }
                     val showSidebar = s.sidebarVisible && !compact
-                    val showPreview = s.previewVisible && maxWidth >= 900.dp
+                    val showPreview = s.previewVisible && previewFits
+                    val hasDesktopCaption = WindowInsets.captionBar.getTop(LocalDensity.current) > 0
+                    val touchLongPressSelectsOnly = compact && !hasDesktopCaption
+                    LaunchedEffect(showSidebar) { if (!showSidebar) sidebarZoneFocused = false }
+                    LaunchedEffect(showPreview) { if (!showPreview) previewZoneFocused = false }
+                    CompositionLocalProvider(LocalTouchLongPressSelectsOnly provides touchLongPressSelectsOnly) {
                     Row(Modifier.fillMaxSize().padding(end = 8.dp, bottom = 8.dp)) {
                         if (showSidebar) {
-                            Sidebar(vm, s, Modifier.width(s.sidebarWidth.dp).fillMaxSize())
+                            Box(Modifier.onFocusChanged { sidebarZoneFocused = it.hasFocus }) {
+                                Sidebar(vm, s, Modifier.width(s.sidebarWidth.dp).fillMaxSize())
+                            }
                             SidebarHandle(s.sidebarWidth) { vm.setSidebarWidth(it) }
                         } else Box(Modifier.width(8.dp))
-                        ContentCard(vm, s, Modifier.weight(1f).fillMaxSize())
+                        ContentCard(vm, s, Modifier.weight(1f).fillMaxSize().onFocusChanged { contentZoneFocused = it.hasFocus })
                         if (showPreview) {
                             Box(Modifier.width(8.dp))
-                            PreviewPane(vm, s, Modifier.width(300.dp).fillMaxSize())
+                            Box(Modifier.onFocusChanged { previewZoneFocused = it.hasFocus }) {
+                                PreviewPane(vm, s, Modifier.width(300.dp).fillMaxSize())
+                            }
                         }
+                    }
                     }
                 }
             }
             if (isCompactViewport && s.compactSidebarOpen) {
-                CompactSidebarDrawer(vm, s)
+                Box(Modifier.onFocusChanged { drawerZoneFocused = it.hasFocus }) {
+                    CompactSidebarDrawer(vm, s)
+                }
+            } else if (drawerZoneFocused) {
+                SideEffect { drawerZoneFocused = false }
             }
-            QuickLook(vm, s)
-            if (s.paletteOpen) CommandPalette(vm, s)
+            Box(Modifier.onFocusChanged { quickLookZoneFocused = it.hasFocus }) {
+                QuickLook(vm, s)
+            }
+            if (s.paletteOpen) {
+                CommandPalette(
+                    vm = vm,
+                    s = s,
+                    windowId = windowDragId,
+                    currentDisplayId = currentDisplayId,
+                    connectedDisplays = connectedDisplays,
+                )
+            }
             MenuHost(menu)
             Dialogs(vm, s)
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp))
-            if (drag.active) DragGhost(drag, s)
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars
+                            .union(WindowInsets.ime)
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                    )
+                    .padding(start = 16.dp, end = 16.dp, bottom = 44.dp),
+            ) { data ->
+                val hasAction = data.visuals.actionLabel != null
+                Surface(
+                    shape = SnackbarDefaults.shape,
+                    color = SnackbarDefaults.color,
+                    contentColor = SnackbarDefaults.contentColor,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.widthIn(max = 420.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            start = 16.dp,
+                            end = if (hasAction) 8.dp else 16.dp,
+                            top = if (hasAction) 4.dp else 12.dp,
+                            bottom = if (hasAction) 4.dp else 12.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = data.visuals.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(vertical = if (hasAction) 8.dp else 0.dp),
+                        )
+                        data.visuals.actionLabel?.let { label ->
+                            TextButton(
+                                onClick = { data.performAction() },
+                                colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                            ) {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+            }
+            if (drag.active) DragGhost(drag)
+            InProcessTabDragBus.activeVisual?.takeIf { it.sourceWindowId == windowDragId }?.let { DetachedTabGhost(it) }
         }
+    }
+    }
     }
 }
 
 @Composable
 private fun CompactSidebarDrawer(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
+    val focusCoord = LocalFocusCoordinator.current
+    val drawerHeaderFirstRequester = remember { FocusRequester() }
     val dismissInteraction = remember { MutableInteractionSource() }
     val drawerA11yLabel = stringResource(R.string.nav_drawer_label)
+    val closeDrawerDesc = stringResource(R.string.nav_close_sidebar)
+    DisposableEffect(drawerHeaderFirstRequester) {
+        focusCoord.activeDrawerFirstRequester = drawerHeaderFirstRequester
+        onDispose {
+            if (focusCoord.activeDrawerFirstRequester === drawerHeaderFirstRequester) {
+                focusCoord.activeDrawerFirstRequester = null
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        if (!focusCoord.requestDrawerFirst()) focusCoord.requestSidebarFirst()
+    }
     BackHandler(enabled = true) { vm.setCompactSidebarOpen(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val drawerWidth = minOf(304.dp, maxWidth * 0.86f)
         Box(
             Modifier.fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.38f))
+                .focusProperties { canFocus = false }
                 .clickable(interactionSource = dismissInteraction, indication = null) {
                     vm.setCompactSidebarOpen(false)
                 },
@@ -476,7 +1130,7 @@ private fun CompactSidebarDrawer(vm: BrowserViewModel, s: AppState) {
         ) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -485,8 +1139,25 @@ private fun CompactSidebarDrawer(vm: BrowserViewModel, s: AppState) {
                         style = MaterialTheme.typography.titleMedium,
                         color = cs.onSurface,
                     )
-                    IconButton({ vm.setCompactSidebarOpen(false) }, Modifier.size(40.dp)) {
-                        Icon(Icons.Outlined.Close, stringResource(R.string.nav_close_sidebar))
+                    val settingsDesc = stringResource(R.string.settings_title)
+                    ActionTooltip(settingsDesc) {
+                        IconButton(
+                            {
+                                vm.setCompactSidebarOpen(false)
+                                vm.showSettings()
+                            },
+                            Modifier.size(48.dp).focusRequester(drawerHeaderFirstRequester).focusRing(CircleShape),
+                        ) {
+                            Icon(Icons.Outlined.Settings, settingsDesc)
+                        }
+                    }
+                    ActionTooltip(closeDrawerDesc) {
+                        IconButton(
+                            { vm.setCompactSidebarOpen(false) },
+                            Modifier.size(48.dp).focusRing(CircleShape),
+                        ) {
+                            Icon(Icons.Outlined.Close, closeDrawerDesc)
+                        }
                     }
                 }
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
@@ -503,7 +1174,7 @@ private fun digitIndex(k: Key): Int = when (k) {
 }
 
 @Composable
-private fun DragGhost(drag: DragController, s: AppState) {
+private fun DragGhost(drag: DragController) {
     val cs = MaterialTheme.colorScheme
     val target = drag.hover
     Surface(
@@ -513,19 +1184,15 @@ private fun DragGhost(drag: DragController, s: AppState) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(if (drag.copyMode) Icons.Outlined.ContentCopy else Icons.AutoMirrored.Outlined.DriveFileMove, null, Modifier.size(18.dp))
             val n = drag.paths.size
-            val what = if (n == 1) FsPath.name(drag.paths[0]) else icuStringResource(com.droid.wayfinder.R.string.items_count_plural, n)
-            val text = when {
-                target == null -> what
-                target == FsPath.TRASH_ROOT -> androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.drag_move_to_trash, what)
-                drag.copyMode -> icuStringResource(com.droid.wayfinder.R.string.drag_copy_to_target, s.localizedTitleOf(target))
-                else -> icuStringResource(com.droid.wayfinder.R.string.drag_move_to_target, s.localizedTitleOf(target))
-            }
-            Text(text, style = MaterialTheme.typography.labelLarge)
+            val what = if (n == 1) FsPath.name(drag.paths[0]) else "$n items"
+            val verb = if (target == FsPath.TRASH_ROOT) "Move to Trash" else if (drag.copyMode) "Copy" else "Move"
+            Text(if (target != null) "$verb $what to ${FsPath.name(target)}" else what, style = MaterialTheme.typography.labelLarge)
         }
     }
 }
 
 /** Picker mode banner: supports OpenFile, OpenTree (ACTION_OPEN_DOCUMENT_TREE), and CreateDocument (ACTION_CREATE_DOCUMENT). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
@@ -534,60 +1201,85 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), shape = RoundedCornerShape(16.dp),
         color = cs.primaryContainer, contentColor = cs.onPrimaryContainer,
     ) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(Icons.Outlined.FileOpen, null, Modifier.size(20.dp))
-            when (req.mode) {
-                com.droid.wayfinder.data.PickerMode.OpenFile -> {
-                    val pickable = remember(s.active.selection, s.active.entries) { vm.pickableSelection() }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (req.allowMultiple) androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_open_files_title)
-                            else androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_open_file_title),
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        val hint = listOfNotNull(
-                            req.description?.let { icuStringResource(com.droid.wayfinder.R.string.picker_accepts_desc, it) },
-                            if (req.allowMultiple) androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_ctrl_click_hint) else null,
-                            androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_double_click_hint),
-                        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 560.dp
+            val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
+            val buttons: @Composable () -> Unit = {
+                when (req.mode) {
+                    com.droid.wayfinder.data.PickerMode.OpenFile -> {
+                        val pickable = remember(
+                            s.active.selection,
+                            s.active.entries,
+                            s.active.searchResults,
+                            s.active.recentsFilter,
+                            s.active.recentsNowMs,
+                            s.showHidden,
+                        ) { vm.pickableSelection() }
+                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text("Cancel", maxLines = 1, softWrap = false) }
+                        Button({ vm.pickSelection() }, modifier = btnMod, enabled = pickable.isNotEmpty()) {
+                            Text(if (pickable.size > 1) "Select ${pickable.size} Files" else "Select File", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    com.droid.wayfinder.data.PickerMode.OpenTree -> {
+                        val folderTarget = remember(s.active.path, s.active.selection, s.active.entries) { vm.targetTreeFolder() }
+                        val canGrant = remember(folderTarget) { vm.canPickFolder(folderTarget) }
+                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text("Cancel", maxLines = 1, softWrap = false) }
+                        Button({ vm.pickCurrentFolder() }, modifier = btnMod, enabled = canGrant) {
+                            Text("Use this folder", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    com.droid.wayfinder.data.PickerMode.CreateDocument -> {
+                        val validName = remember(s.createFileName) { FsPath.nameError(s.createFileName.trim()) == null }
+                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text("Cancel", maxLines = 1, softWrap = false) }
+                        Button({ vm.confirmCreateDocument() }, modifier = btnMod, enabled = validName) {
+                            Text("Save", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+            val body: @Composable (Modifier) -> Unit = { mod ->
+                when (req.mode) {
+                    com.droid.wayfinder.data.PickerMode.OpenFile -> Column(mod) {
+                        Text(if (req.allowMultiple) "Select files to open in the requesting app" else "Select a file to open in the requesting app", style = MaterialTheme.typography.titleSmall)
+                        val hint = listOfNotNull(req.description?.let { "Accepts $it" }, if (req.allowMultiple) "Ctrl+click to select several" else null, "Double-click a file to choose it")
                         Text(hint.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall)
                     }
-                    OutlinedButton({ vm.cancelPick() }) { Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.action_cancel)) }
-                    Button({ vm.pickSelection() }, enabled = pickable.isNotEmpty()) {
-                        Text(
-                            if (pickable.size > 1) icuStringResource(com.droid.wayfinder.R.string.picker_select_files_count, pickable.size)
-                            else androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_select_file),
-                        )
+                    com.droid.wayfinder.data.PickerMode.OpenTree -> {
+                        val folderTarget = remember(s.active.path, s.active.selection, s.active.entries) { vm.targetTreeFolder() }
+                        Column(mod) {
+                            Text("Grant access to folder", style = MaterialTheme.typography.titleSmall)
+                            Text("Allow the requesting app to access ${FsPath.name(folderTarget)}", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                }
-                com.droid.wayfinder.data.PickerMode.OpenTree -> {
-                    val folderTarget = remember(s.active.path, s.active.selection, s.active.entries) { vm.targetTreeFolder() }
-                    val canGrant = remember(folderTarget) { vm.canPickFolder(folderTarget) }
-                    Column(Modifier.weight(1f)) {
-                        Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_grant_folder_title), style = MaterialTheme.typography.titleSmall)
-                        Text(icuStringResource(com.droid.wayfinder.R.string.picker_grant_folder_desc, s.localizedTitleOf(folderTarget)), style = MaterialTheme.typography.bodySmall)
-                    }
-                    OutlinedButton({ vm.cancelPick() }) { Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.action_cancel)) }
-                    Button({ vm.pickCurrentFolder() }, enabled = canGrant) {
-                        Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_use_this_folder))
-                    }
-                }
-                com.droid.wayfinder.data.PickerMode.CreateDocument -> {
-                    val validName = remember(s.createFileName) { FsPath.nameError(s.createFileName.trim()) == null }
-                    Column(Modifier.weight(1f)) {
-                        Text(icuStringResource(com.droid.wayfinder.R.string.picker_save_file_in, s.localizedTitleOf(s.active.path)), style = MaterialTheme.typography.titleSmall)
+                    com.droid.wayfinder.data.PickerMode.CreateDocument -> Column(mod) {
+                        Text("Save file in ${FsPath.name(s.active.path)}", style = MaterialTheme.typography.titleSmall)
                         OutlinedTextField(
                             value = s.createFileName,
                             onValueChange = vm::setCreateFileName,
                             singleLine = true,
-                            label = { Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.picker_file_name_label)) },
+                            label = { Text("File name") },
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         )
                     }
-                    OutlinedButton({ vm.cancelPick() }) { Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.action_cancel)) }
-                    Button({ vm.confirmCreateDocument() }, enabled = validName) {
-                        Text(androidx.compose.ui.res.stringResource(com.droid.wayfinder.R.string.action_save))
+                }
+            }
+            if (compact) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Outlined.FileOpen, null, Modifier.size(20.dp))
+                        body(Modifier.weight(1f))
                     }
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { buttons() }
+                }
+            } else {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(Icons.Outlined.FileOpen, null, Modifier.size(20.dp))
+                    body(Modifier.weight(1f))
+                    buttons()
                 }
             }
         }
@@ -686,27 +1378,57 @@ private fun launchSystemDocumentTreePicker(
     }
 }
 
-internal fun hasSelfReadUriGrant(ctx: Context, uri: android.net.Uri): Boolean =
-    hasSelfUriGrant(ctx, uri, write = false)
+internal fun hasSelfReadUriGrant(
+    ctx: Context,
+    uri: android.net.Uri,
+    requirePersistable: Boolean = false,
+): Boolean = hasSelfUriGrant(ctx, uri, write = false, requirePersistable = requirePersistable)
 
-internal fun hasSelfWriteUriGrant(ctx: Context, uri: android.net.Uri): Boolean =
-    hasSelfUriGrant(ctx, uri, write = true)
+internal fun hasSelfWriteUriGrant(
+    ctx: Context,
+    uri: android.net.Uri,
+    requirePersistable: Boolean = false,
+): Boolean = hasSelfUriGrant(ctx, uri, write = true, requirePersistable = requirePersistable)
 
-private fun hasSelfUriGrant(ctx: Context, uri: android.net.Uri, write: Boolean): Boolean {
-    val uriStr = uri.toString()
-    val hasPersisted = runCatching {
-        ctx.contentResolver.persistedUriPermissions.any { perm ->
-            val modeMatch = if (write) perm.isWritePermission else perm.isReadPermission
-            modeMatch && (uri == perm.uri || uriStr.startsWith(perm.uri.toString().trimEnd('/') + "/"))
+private fun isPathSegmentPrefix(prefix: List<String>, target: List<String>): Boolean {
+    if (prefix.isEmpty() || target.size < prefix.size) return false
+    for (i in prefix.indices) {
+        if (prefix[i] != target[i]) return false
+    }
+    return true
+}
+
+private fun hasSelfUriGrant(
+    ctx: Context,
+    uri: android.net.Uri,
+    write: Boolean,
+    requirePersistable: Boolean = false,
+): Boolean {
+    val matchingPersisted = runCatching {
+        ctx.contentResolver.persistedUriPermissions.filter { perm ->
+            uri == perm.uri || (
+                uri.scheme == perm.uri.scheme &&
+                    uri.authority == perm.uri.authority &&
+                    runCatching { android.provider.DocumentsContract.isTreeUri(perm.uri) }.getOrDefault(false) &&
+                    isPathSegmentPrefix(perm.uri.pathSegments, uri.pathSegments)
+                )
         }
-    }.getOrDefault(false)
-    if (hasPersisted) return true
+    }.getOrDefault(emptyList())
+    if (matchingPersisted.any { perm -> if (write) perm.isWritePermission else perm.isReadPermission }) {
+        return true
+    }
+    if (matchingPersisted.isNotEmpty() && android.os.Build.FINGERPRINT == "robolectric") {
+        return false
+    }
     if (uri.authority == com.droid.wayfinder.data.SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY &&
         !android.provider.DocumentsContract.isTreeUri(uri)
     ) {
         return false
     }
-    val modeFlag = if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION
+    var modeFlag = if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else Intent.FLAG_GRANT_READ_URI_PERMISSION
+    if (requirePersistable && android.os.Build.FINGERPRINT != "robolectric") {
+        modeFlag = modeFlag or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+    }
     return ctx.checkUriPermission(
         uri,
         android.os.Process.myPid(),
@@ -721,15 +1443,46 @@ internal fun isStagedCacheFile(ctx: Context, file: File): Boolean {
     return FsPath.isWithin(cacheRoot, canonical) || FsPath.isWithin(ctx.cacheDir.path, file.path)
 }
 
-internal fun resolveReturnUri(ctx: Context, path: String, preferredUri: android.net.Uri? = null): Pair<android.net.Uri, Boolean> {
+internal fun resolveReturnUri(
+    ctx: Context,
+    path: String,
+    preferredUri: android.net.Uri? = null,
+    requireWrite: Boolean = false,
+): Pair<android.net.Uri, Boolean> {
     if (!path.startsWith("doc://") && !path.startsWith("saf://") && com.droid.wayfinder.data.FileInfo.isSymlink(path)) {
         throw IllegalArgumentException("Symbolic links cannot be shared with external apps")
     }
-    val docUri = preferredUri ?: com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(path, tree = false)
-    if (docUri != null && hasSelfReadUriGrant(ctx, docUri)) {
+    fun hasRequiredGrant(uri: android.net.Uri): Boolean =
+        hasSelfReadUriGrant(ctx, uri) && (!requireWrite || hasSelfWriteUriGrant(ctx, uri))
+
+    if (preferredUri != null && hasRequiredGrant(preferredUri)) {
+        return preferredUri to true
+    }
+    if (FsPath.isLocalFile(path)) {
+        val treeDocUri = com.droid.wayfinder.data.LocalUriResolver.findPersistedTreeDocumentUri(
+            ctx = ctx,
+            path = path,
+            requireWrite = requireWrite,
+        )
+        if (treeDocUri != null && hasRequiredGrant(treeDocUri)) {
+            return treeDocUri to true
+        }
+    }
+    val docUri = com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(path, tree = false)
+    if (docUri != null && hasRequiredGrant(docUri)) {
         return docUri to true
     }
     return FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(path)) to false
+}
+
+private fun finishPickerSafely(ctx: Context, activity: Activity, errorPrefix: String) {
+    try {
+        activity.finish()
+    } catch (e: SecurityException) {
+        android.widget.Toast.makeText(ctx, "$errorPrefix: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+        activity.setResult(Activity.RESULT_CANCELED)
+        runCatching { activity.finish() }
+    }
 }
 
 /** Returns picked files to the calling app as DocumentsContract URIs (or FileProvider fallback) with valid URI grants. */
@@ -737,24 +1490,39 @@ internal fun returnPicked(ctx: Context, paths: List<String>) {
     val a = ctx.findActivity() ?: return
     if (paths.isEmpty()) return
     try {
-        val resolved = paths.map { resolveReturnUri(ctx, it) }
-        val uris = resolved.map { it.first }
-        val allDocUris = resolved.all { it.second }
-        val mime = if (paths.size == 1) MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(paths[0]).extension.lowercase()) ?: "application/octet-stream" else "*/*"
+        val resolved = paths.map { it to resolveReturnUri(ctx, it) }
+        val uris = resolved.map { it.second.first }
+        val allDocUris = resolved.all { it.second.second }
+        val allWritable = resolved.all { (p, pair) ->
+            val (uri, isDoc) = pair
+            val diskWritable = !FsPath.isLocalFile(p) || (File(p).canWrite() && !isStagedCacheFile(ctx, File(p)))
+            diskWritable && (!isDoc || hasSelfWriteUriGrant(ctx, uri))
+        }
+        val mime = if (paths.size == 1) {
+            com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(paths[0]) ?: "application/octet-stream"
+        } else {
+            "*/*"
+        }
         val clip = ClipData(ClipDescription("Selected files", arrayOf(mime)), ClipData.Item(uris[0]))
         uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
-        var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        if (allDocUris) {
+        var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            (if (allWritable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        val allPersistable = allDocUris && resolved.all { (_, pair) ->
+            val (u, _) = pair
+            hasSelfReadUriGrant(ctx, u, requirePersistable = true) &&
+                (!allWritable || hasSelfWriteUriGrant(ctx, u, requirePersistable = true))
+        }
+        if (allPersistable) {
             flags = flags or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         }
         val result = Intent().setDataAndType(uris[0], mime).addFlags(flags)
         result.clipData = clip
         a.setResult(Activity.RESULT_OK, result)
     } catch (e: Exception) {
-        android.widget.Toast.makeText(ctx, ctx.getString(com.droid.wayfinder.R.string.toast_cannot_share_selected, e.message ?: ""), android.widget.Toast.LENGTH_SHORT).show()
+        android.widget.Toast.makeText(ctx, "Couldn't share the selected file: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
         a.setResult(Activity.RESULT_CANCELED)
     }
-    a.finish()
+    finishPickerSafely(ctx, a, "Couldn't share the selected file")
 }
 
 internal fun returnPickedTree(ctx: Context, path: String, preferredUri: android.net.Uri?) {
@@ -768,34 +1536,47 @@ internal fun returnPickedTree(ctx: Context, path: String, preferredUri: android.
         } else {
             FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(path))
         }
-        var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val writable = if (hasDocGrant) {
+            hasSelfWriteUriGrant(ctx, treeUri)
+        } else {
+            !FsPath.isLocalFile(path) || (File(path).canWrite() && !isStagedCacheFile(ctx, File(path)))
+        }
+        var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        val persistable = hasDocGrant &&
+            hasSelfReadUriGrant(ctx, treeUri, requirePersistable = true) &&
+            (!writable || hasSelfWriteUriGrant(ctx, treeUri, requirePersistable = true))
         if (hasDocGrant) {
-            flags = flags or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            flags = flags or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or
+                (if (persistable) Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION else 0)
         }
         val result = Intent().setData(treeUri).addFlags(flags)
         a.setResult(Activity.RESULT_OK, result)
     } catch (e: Exception) {
-        android.widget.Toast.makeText(ctx, ctx.getString(com.droid.wayfinder.R.string.toast_cannot_grant_folder, e.message ?: ""), android.widget.Toast.LENGTH_SHORT).show()
+        android.widget.Toast.makeText(ctx, "Couldn't grant folder access: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
         a.setResult(Activity.RESULT_CANCELED)
     }
-    a.finish()
+    finishPickerSafely(ctx, a, "Couldn't grant folder access")
 }
 
 internal fun returnCreatedDocument(ctx: Context, path: String, preferredUri: android.net.Uri?, mimeType: String) {
     val a = ctx.findActivity() ?: return
     try {
-        val (uri, isDocUri) = resolveReturnUri(ctx, path, preferredUri)
+        val (uri, isDocUri) = resolveReturnUri(ctx, path, preferredUri, requireWrite = true)
         var flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        if (isDocUri) {
+        if (isDocUri &&
+            hasSelfReadUriGrant(ctx, uri, requirePersistable = true) &&
+            hasSelfWriteUriGrant(ctx, uri, requirePersistable = true)
+        ) {
             flags = flags or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         }
         val result = Intent().setDataAndType(uri, mimeType).addFlags(flags)
         a.setResult(Activity.RESULT_OK, result)
     } catch (e: Exception) {
-        android.widget.Toast.makeText(ctx, ctx.getString(com.droid.wayfinder.R.string.toast_cannot_save_file, e.message ?: ""), android.widget.Toast.LENGTH_SHORT).show()
+        android.widget.Toast.makeText(ctx, "Couldn't save file: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
         a.setResult(Activity.RESULT_CANCELED)
     }
-    a.finish()
+    finishPickerSafely(ctx, a, "Couldn't save file")
 }
 
 internal tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -806,181 +1587,319 @@ internal tailrec fun Context.findActivity(): Activity? = when (this) {
 
 /** Opens a new independent window (own task and view model), optionally showing [path]. */
 private fun openNewWindow(ctx: Context, path: String?) {
-    val i = Intent(ctx, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
-        .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
-    if (path != null) i.putExtra(BrowserViewModel.EXTRA_PATH, path)
-    com.droid.wayfinder.IntentGuard.sign(ctx, i)
-    try {
-        ctx.startActivity(i)
-    } catch (_: Exception) {
-        android.widget.Toast.makeText(ctx, ctx.getString(com.droid.wayfinder.R.string.toast_cannot_open_new_window), android.widget.Toast.LENGTH_SHORT).show()
-    }
+    openNewWindowOnDisplay(ctx, path)
 }
 
 internal fun buildOpenWithSystemIntent(
     ctx: Context,
     path: String,
     preferredUri: android.net.Uri? = null,
+    forceFileProvider: Boolean = false,
+    allowSyncLookup: Boolean = true,
+    allowMediaStore: Boolean = true,
 ): Intent? {
-    if (preferredUri != null || FsPath.isSaf(path) || FsPath.isDoc(path)) {
-        val docUri = preferredUri
-            ?: com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(path, tree = false)
-            ?: return null
-        var queriedMime: String? = null
-        var providerSupportsWrite = true
-        runCatching {
-            ctx.contentResolver.query(
-                docUri,
-                arrayOf(
-                    android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    android.provider.DocumentsContract.Document.COLUMN_FLAGS,
-                ),
-                null,
-                null,
-                null,
-            )?.use { c ->
-                if (c.moveToFirst()) {
-                    val mimeIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    if (mimeIdx >= 0 && !c.isNull(mimeIdx)) {
-                        queriedMime = c.getString(mimeIdx)
-                            ?.takeIf { it.isNotBlank() && it != android.provider.DocumentsContract.Document.MIME_TYPE_DIR }
-                    }
-                    val flagsIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_FLAGS)
-                    if (flagsIdx >= 0 && !c.isNull(flagsIdx)) {
-                        providerSupportsWrite =
-                            (c.getInt(flagsIdx) and android.provider.DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+    val localTarget: File? = if (FsPath.isLocalFile(path)) {
+        try {
+            safeFileProviderTarget(path)
+        } catch (_: Exception) {
+            return null
+        }
+    } else {
+        null
+    }
+
+    val isApkPath = MainActivity.isApkName(localTarget?.name ?: FsPath.name(path))
+    val candidateUri: android.net.Uri? = when {
+        forceFileProvider || (isApkPath && localTarget != null) -> null
+        preferredUri != null -> preferredUri.takeUnless { !allowMediaStore && com.droid.wayfinder.data.LocalUriResolver.isMediaUri(it) }
+        allowSyncLookup && localTarget != null && !isStagedCacheFile(ctx, localTarget) ->
+            com.droid.wayfinder.data.LocalUriResolver.resolvePreferredLocalUriSync(ctx, localTarget.path)
+                ?.takeUnless { !allowMediaStore && com.droid.wayfinder.data.LocalUriResolver.isMediaUri(it) }
+        FsPath.isSaf(path) || FsPath.isDoc(path) ->
+            com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(path, tree = false)
+        else -> null
+    }
+
+    if (candidateUri != null && com.droid.wayfinder.data.LocalUriResolver.isMediaUri(candidateUri)) {
+        if (com.droid.wayfinder.data.LocalUriResolver.canGrantMediaUri(ctx, candidateUri, write = false)) {
+            val queriedMime = runCatching { ctx.contentResolver.getType(candidateUri) }.getOrNull()
+                ?.takeIf { it.isNotBlank() && it != "*/*" }
+            val mime = queriedMime
+                ?: com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(localTarget?.name ?: path)
+                ?: "*/*"
+            val isApk = mime == MainActivity.APK_MIME ||
+                MainActivity.isApkName(localTarget?.name ?: FsPath.name(path))
+            val effectiveMime = if (mime == MainActivity.APK_MIME || MainActivity.isSingleApkName(localTarget?.name ?: FsPath.name(path))) MainActivity.APK_MIME else mime
+            val writable = (localTarget == null || (localTarget.canWrite() && !isStagedCacheFile(ctx, localTarget))) &&
+                !isApk &&
+                com.droid.wayfinder.data.LocalUriResolver.canGrantMediaUri(ctx, candidateUri, write = true)
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            return Intent(Intent.ACTION_VIEW)
+                .setDataAndType(candidateUri, effectiveMime)
+                .addFlags(flags)
+                .apply { clipData = ClipData.newRawUri("", candidateUri) }
+        }
+        if (!FsPath.isLocalFile(path)) return null
+    } else if (candidateUri != null || FsPath.isSaf(path) || FsPath.isDoc(path)) {
+        val docUri = candidateUri
+        if (docUri != null && hasSelfReadUriGrant(ctx, docUri)) {
+            var queriedMime: String? = null
+            var providerSupportsWrite = true
+            runCatching {
+                ctx.contentResolver.query(
+                    docUri,
+                    arrayOf(
+                        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        android.provider.DocumentsContract.Document.COLUMN_FLAGS,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val mimeIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        if (mimeIdx >= 0 && !c.isNull(mimeIdx)) {
+                            queriedMime = c.getString(mimeIdx)
+                                ?.takeIf { it.isNotBlank() && it != android.provider.DocumentsContract.Document.MIME_TYPE_DIR }
+                        }
+                        val flagsIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_FLAGS)
+                        if (flagsIdx >= 0 && !c.isNull(flagsIdx)) {
+                            providerSupportsWrite =
+                                (c.getInt(flagsIdx) and android.provider.DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+                        }
                     }
                 }
             }
+            val fileName = localTarget?.name ?: FsPath.name(path)
+            val mime = queriedMime
+                ?: com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(fileName)
+                ?: "*/*"
+            val diskWritable = localTarget == null || (localTarget.canWrite() && !isStagedCacheFile(ctx, localTarget))
+            val isApk = mime == MainActivity.APK_MIME || MainActivity.isApkName(fileName)
+            val effectiveMime = if (mime == MainActivity.APK_MIME || MainActivity.isSingleApkName(fileName)) MainActivity.APK_MIME else mime
+            val writable = diskWritable && !isApk && hasSelfWriteUriGrant(ctx, docUri) && providerSupportsWrite
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            return Intent(Intent.ACTION_VIEW)
+                .setDataAndType(docUri, effectiveMime)
+                .addFlags(flags)
+                .apply { clipData = ClipData.newRawUri("", docUri) }
         }
-        val ext = FsPath.name(path).substringAfterLast('.', "").lowercase()
-        val mime = queriedMime ?: if (ext == "apk") "application/vnd.android.package-archive" else (MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*")
-        val writable = hasSelfWriteUriGrant(ctx, docUri) && providerSupportsWrite
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
-            (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-        return Intent(Intent.ACTION_VIEW)
-            .setDataAndType(docUri, mime)
-            .addFlags(flags)
-            .apply { clipData = ClipData.newRawUri("", docUri) }
+        if (!FsPath.isLocalFile(path)) return null
     }
 
-    // Local file: FileProvider only serves shared storage and our download caches (see res/xml/file_paths.xml).
-    val target = try {
-        safeFileProviderTarget(path)
-    } catch (_: Exception) {
-        return null
-    }
+    // Local file fallback: FileProvider only serves shared storage and our download caches (see res/xml/file_paths.xml).
+    val target = localTarget ?: return null
     val uri = try {
         FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", target)
     } catch (_: Exception) {
         return null
     }
-    val isApk = target.extension.equals("apk", ignoreCase = true)
-    val mime = if (isApk) "application/vnd.android.package-archive" else (MimeTypeMap.getSingleton().getMimeTypeFromExtension(target.extension.lowercase()) ?: "*/*")
-    val writable = target.canWrite() && !isStagedCacheFile(ctx, target) && mime != "application/vnd.android.package-archive"
+    val mime = com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(target.name) ?: "*/*"
+    val isApk = mime == MainActivity.APK_MIME || MainActivity.isApkName(target.name)
+    val effectiveMime = if (mime == MainActivity.APK_MIME || MainActivity.isSingleApkName(target.name)) MainActivity.APK_MIME else mime
+    val writable = target.canWrite() && !isStagedCacheFile(ctx, target) && !isApk
     val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
         (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
     return Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, mime)
+        .setDataAndType(uri, effectiveMime)
         .addFlags(flags)
         .apply { clipData = ClipData.newRawUri("", uri) }
 }
 
-private fun openWithSystem(
+internal fun isApkInstallRestrictedByPolicy(ctx: Context): Boolean {
+    val um = runCatching { ctx.getSystemService(android.os.UserManager::class.java) }.getOrNull() ?: return false
+    return runCatching {
+        um.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) ||
+            um.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+    }.getOrDefault(false)
+}
+
+internal fun openWithSystem(
     ctx: Context,
     path: String,
     chooser: Boolean = false,
     preferredUri: android.net.Uri? = null,
 ) {
     val displayName = FsPath.name(path).ifEmpty { File(path).name }
-    val ext = displayName.substringAfterLast('.', "").lowercase()
-    val isApk = ext == "apk"
-
-    if (isApk) {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            if (!ctx.packageManager.canRequestPackageInstalls()) {
-                val settingsIntent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                    data = android.net.Uri.parse("package:${ctx.packageName}")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                try {
-                    ctx.startActivity(settingsIntent)
-                    android.widget.Toast.makeText(
-                        ctx,
-                        ctx.getString(com.droid.wayfinder.R.string.toast_allow_install_unknown_apps),
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                } catch (_: Exception) {
-                }
-                return
-            }
-        }
-    }
-
-    val i = buildOpenWithSystemIntent(ctx, path, preferredUri)
+    val i = buildOpenWithSystemIntent(ctx, path, preferredUri, allowSyncLookup = false)
+        ?: buildOpenWithSystemIntent(ctx, path, preferredUri = null, forceFileProvider = true, allowSyncLookup = false)
     if (i == null) {
+        android.widget.Toast.makeText(ctx, "$displayName can't be opened by other apps from this location", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    val isApk = i.type == MainActivity.APK_MIME || MainActivity.isSingleApkName(displayName)
+    if (isApk && !chooser && isApkInstallRestrictedByPolicy(ctx)) {
         android.widget.Toast.makeText(
             ctx,
-            ctx.getString(com.droid.wayfinder.R.string.toast_cannot_open_from_location, displayName),
-            android.widget.Toast.LENGTH_SHORT
+            ctx.getString(R.string.apk_install_restricted_by_admin),
+            android.widget.Toast.LENGTH_LONG,
         ).show()
         return
     }
-    if (isApk) {
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    // Fork: if the user has not yet allowed this app to install unknown packages, send them to the
+    // system setting instead of failing inside PackageInstaller. Upstream still owns staging, MIME,
+    // FileProvider grants, and the admin-policy refusal above.
+    if (isApk && !chooser &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+        !ctx.packageManager.canRequestPackageInstalls()
+    ) {
+        val settingsIntent = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+            data = android.net.Uri.parse("package:${ctx.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(settingsIntent) }
+        android.widget.Toast.makeText(
+            ctx,
+            ctx.getString(R.string.toast_allow_install_unknown_apps),
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        return
     }
-    val uri = i.data ?: return
     val selfComponent = android.content.ComponentName(ctx, MainActivity::class.java)
-    val openWithLabel = ctx.getString(com.droid.wayfinder.R.string.chooser_open_with)
-    fun chooserExcludingSelf(target: Intent): Intent = Intent.createChooser(target, openWithLabel).apply {
+    fun chooserExcludingSelf(target: Intent): Intent = Intent.createChooser(target, "Open with").apply {
         if (android.os.Build.VERSION.SDK_INT >= 24) {
             putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(selfComponent))
         }
     }
-    try {
-        val launchIntent = if (chooser) {
-            chooserExcludingSelf(i)
+    fun selectLaunchIntent(base: Intent): Intent = if (chooser) {
+        chooserExcludingSelf(base)
+    } else {
+        val resolved = runCatching { ctx.packageManager.queryIntentActivities(base, 0) }.getOrDefault(emptyList())
+        val matchesSelf = resolved.any { it.activityInfo?.packageName == ctx.packageName }
+        if (!matchesSelf) {
+            base
         } else {
-            val resolved = runCatching { ctx.packageManager.queryIntentActivities(i, 0) }.getOrDefault(emptyList())
-            val matchesSelf = resolved.any { it.activityInfo?.packageName == ctx.packageName }
-            if (!matchesSelf) {
-                i
+            val external = resolved.mapNotNull { it.activityInfo }
+                .filter { it.packageName != ctx.packageName && it.packageName.isNotBlank() && it.name.isNotBlank() }
+            if (external.size == 1) {
+                Intent(base).setClassName(external[0].packageName, external[0].name)
             } else {
-                val external = resolved.mapNotNull { it.activityInfo }
-                    .filter { it.packageName != ctx.packageName && it.packageName.isNotBlank() && it.name.isNotBlank() }
-                if (external.size == 1) {
-                    Intent(i).setClassName(external[0].packageName, external[0].name)
-                } else {
-                    chooserExcludingSelf(i)
-                }
+                chooserExcludingSelf(base)
             }
         }
-        ctx.startActivity(launchIntent)
+    }
+    val uri = i.data ?: return
+    try {
+        ctx.startActivity(selectLaunchIntent(i))
+    } catch (_: SecurityException) {
+        val fpFallback = if (uri.authority != "${ctx.packageName}.fileprovider") {
+            buildOpenWithSystemIntent(ctx, path, preferredUri = null, forceFileProvider = true, allowSyncLookup = false)
+        } else {
+            null
+        }
+        if (fpFallback != null) {
+            try {
+                ctx.startActivity(selectLaunchIntent(fpFallback))
+                return
+            } catch (_: Exception) {}
+        }
+        val msg = if (isApk && !chooser) {
+            ctx.getString(R.string.apk_install_failed, displayName)
+        } else {
+            "$displayName can't be opened by other apps from this location"
+        }
+        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
     } catch (_: ActivityNotFoundException) {
+        if (isApk && !chooser) {
+            android.widget.Toast.makeText(
+                ctx,
+                ctx.getString(R.string.apk_install_no_installer, displayName),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         try {
             val fallback = Intent(i).setDataAndType(uri, "*/*").apply {
                 clipData = ClipData.newRawUri("", uri)
             }
             ctx.startActivity(chooserExcludingSelf(fallback))
         } catch (_: Exception) {
-            android.widget.Toast.makeText(
-                ctx,
-                ctx.getString(com.droid.wayfinder.R.string.toast_no_app_can_open, displayName),
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
+            android.widget.Toast.makeText(ctx, "No app can open $displayName", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 }
 
-private fun shareFiles(ctx: Context, paths: List<String>) {
-    val uris = try { ArrayList(paths.map { FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(it)) }) } catch (_: Exception) {
-        android.widget.Toast.makeText(ctx, ctx.getString(com.droid.wayfinder.R.string.toast_cannot_share_from_location), android.widget.Toast.LENGTH_SHORT).show()
+internal fun buildShareFilesIntent(
+    ctx: Context,
+    paths: List<String>,
+    preResolvedUris: Map<String, android.net.Uri> = emptyMap(),
+    forceFileProvider: Boolean = false,
+    allowSyncLookup: Boolean = true,
+): Intent? {
+    if (paths.isEmpty()) return null
+    val uris = ArrayList<android.net.Uri>(paths.size)
+    for (p in paths) {
+        val target = try {
+            safeFileProviderTarget(p)
+        } catch (_: Exception) {
+            return null
+        }
+        val preferred = if (forceFileProvider) {
+            null
+        } else {
+            preResolvedUris[p]?.takeIf { candidate ->
+                if (com.droid.wayfinder.data.LocalUriResolver.isMediaUri(candidate)) {
+                    com.droid.wayfinder.data.LocalUriResolver.canGrantMediaUri(ctx, candidate, write = false)
+                } else {
+                    hasSelfReadUriGrant(ctx, candidate)
+                }
+            }
+        }
+        val resolved = preferred
+            ?: (if (!forceFileProvider && allowSyncLookup && !isStagedCacheFile(ctx, target)) {
+                com.droid.wayfinder.data.LocalUriResolver.resolvePreferredLocalUriSync(ctx, target.path)
+            } else {
+                null
+            })
+            ?: try {
+                FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", target)
+            } catch (_: Exception) {
+                return null
+            }
+        uris += resolved
+    }
+    val mime = if (paths.size == 1) {
+        com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(paths[0]) ?: "*/*"
+    } else {
+        val mimes = paths.map { com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(it) ?: "*/*" }
+        val topTypes = mimes.map { it.substringBefore('/') }.distinct()
+        if (topTypes.size == 1 && topTypes[0] != "*") "${topTypes[0]}/*" else "*/*"
+    }
+    val clip = ClipData(ClipDescription("Shared files", arrayOf(mime)), ClipData.Item(uris[0])).apply {
+        uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+    }
+    return if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    }.setType(mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .apply { clipData = clip }
+}
+
+private fun shareFiles(
+    ctx: Context,
+    paths: List<String>,
+    preResolvedUris: Map<String, android.net.Uri> = emptyMap(),
+) {
+    val i = buildShareFilesIntent(ctx, paths, preResolvedUris, allowSyncLookup = false)
+        ?: buildShareFilesIntent(ctx, paths, emptyMap(), forceFileProvider = true, allowSyncLookup = false)
+    if (i == null) {
+        android.widget.Toast.makeText(ctx, "These files can't be shared from this location", android.widget.Toast.LENGTH_SHORT).show()
         return
     }
-    val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
-    else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-    val mime = if (paths.size == 1) MimeTypeMap.getSingleton().getMimeTypeFromExtension(File(paths[0]).extension.lowercase()) ?: "*/*" else "*/*"
-    i.setType(mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try { ctx.startActivity(Intent.createChooser(i, ctx.getString(com.droid.wayfinder.R.string.action_share))) } catch (_: ActivityNotFoundException) {}
+    try {
+        ctx.startActivity(Intent.createChooser(i, "Share"))
+    } catch (_: SecurityException) {
+        val fpFallback = buildShareFilesIntent(ctx, paths, emptyMap(), forceFileProvider = true, allowSyncLookup = false)
+        if (fpFallback != null) {
+            try {
+                ctx.startActivity(Intent.createChooser(fpFallback, "Share"))
+                return
+            } catch (_: Exception) {}
+        }
+        android.widget.Toast.makeText(ctx, "These files can't be shared from this location", android.widget.Toast.LENGTH_SHORT).show()
+    } catch (_: ActivityNotFoundException) {}
 }

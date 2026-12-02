@@ -8,21 +8,27 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.res.stringResource
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.sortEntries
 import android.app.Activity
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -31,11 +37,14 @@ import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.text.font.FontFamily
 import com.droid.wayfinder.data.FileInfo
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchScope
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -50,9 +59,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -71,9 +80,12 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.ViewColumn
+import androidx.compose.material.icons.outlined.ViewHeadline
 import androidx.compose.material.icons.outlined.WifiFind
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,24 +101,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -119,10 +142,17 @@ import coil3.request.ImageRequest
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.MAX_COLUMN_WIDTH_DP
+import com.droid.wayfinder.data.MIN_COLUMN_WIDTH_DP
+import com.droid.wayfinder.data.MIN_NAME_COLUMN_WIDTH_DP
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.formatSize
+import com.droid.wayfinder.data.headerRes
+import android.view.PointerIcon as AndroidPointerIcon
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Holds per-tab scroll state so switching tabs keeps your place. */
 class ScrollStates {
@@ -146,7 +176,9 @@ fun ContentCard(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             }
             if (s.statusBarVisible || s.ops.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                StatusBar(vm, s)
+                Box(Modifier.trackContentAuxFocus("status_bar")) {
+                    StatusBar(vm, s)
+                }
             }
         }
     }
@@ -193,16 +225,53 @@ private fun Pane(vm: BrowserViewModel, s: AppState, tab: TabState, right: Boolea
 
 @Composable
 private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active: Boolean) {
-    val visible = remember(tab.entries, tab.searchResults, tab.sortKey, tab.sortAsc, s.showHidden, s.marks) { tab.visible(s.showHidden) }
+    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, tab.sortKey, tab.sortAsc, s.showHidden, s.marks) { tab.visible(s.showHidden) }
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+    val focusCoord = LocalFocusCoordinator.current
+    val emptyPaneFocusable = active && visible.isEmpty()
+    val emptyPaneRequester = remember { FocusRequester() }
+
+    DisposableEffect(emptyPaneFocusable, emptyPaneRequester) {
+        if (emptyPaneFocusable) focusCoord.activeFileListRequester = emptyPaneRequester
+        onDispose {
+            if (focusCoord.activeFileListRequester === emptyPaneRequester) {
+                focusCoord.activeFileListRequester = null
+            }
+        }
+    }
+    LaunchedEffect(active, tab.id, tab.path, emptyPaneFocusable) {
+        if (emptyPaneFocusable && !focusCoord.nonListZoneFocused && s.dialog == null && !s.addressEditing && !s.paletteOpen && !s.textFocus) {
+            withFrameNanos { }
+            runCatching { emptyPaneRequester.requestFocus() }
+        }
+    }
+
     Column(Modifier.fillMaxSize().externalDrop(vm, tab.path)) {
         if (tab.path == FsPath.PHONE_ROOT && (s.phoneConnected || s.quickAccessAvailable)) {
-            PhoneQuickAccessBanner(vm, s.pairedPhone, s.quickAccessAvailable)
+            Box(Modifier.trackContentAuxFocus("phone_banner")) {
+                PhoneQuickAccessBanner(vm, s.pairedPhone, s.quickAccessAvailable)
+            }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(
+            Modifier.weight(1f).fillMaxWidth().then(
+                if (emptyPaneFocusable) {
+                    Modifier.focusRequester(emptyPaneRequester).focusProperties { canFocus = true }.focusRing(RoundedCornerShape(12.dp)).focusable()
+                } else {
+                    Modifier
+                },
+            ),
+        ) {
+            val paneWidthDp = maxWidth.value
+            LaunchedEffect(active, tab.viewMode, paneWidthDp, fontScale) {
+                if (active) {
+                    vm.setActiveDetailsViewport(if (tab.viewMode == ViewMode.Details) paneWidthDp else null, fontScale)
+                }
+            }
             when {
                 tab.viewMode == ViewMode.Columns && tab.searchResults == null && tab.error == null -> MillerColumns(vm, s, tab, visible, active)
                 tab.error != null && visible.isEmpty() -> ErrorView(vm, tab)
-                tab.loading && tab.entries.isEmpty() && tab.searchResults == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                tab.loading && (tab.entries.isEmpty() || (tab.path == FsPath.RECENTS_ROOT && visible.isEmpty())) && tab.searchResults == null ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                 visible.isEmpty() -> EmptyView(vm, s, tab)
                 else -> EntryList(vm, s, tab, visible, active)
             }
@@ -210,54 +279,82 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun PhoneQuickAccessBanner(
+internal fun PhoneQuickAccessBanner(
     vm: BrowserViewModel,
     phone: com.droid.wayfinder.data.PairedPhone?,
     quickAccessAvailable: Boolean,
 ) {
     val cs = MaterialTheme.colorScheme
-    val phoneName = phone?.name?.let { localizePhoneName(it) } ?: stringResource(R.string.sidebar_phone)
-    val subtitleRaw = phone?.subtitle ?: if (quickAccessAvailable) "Cross-Device Services" else "Internal Storage"
-    val displaySubtitle = localizeSubtitle(subtitleRaw) ?: subtitleRaw
+    val phoneName = localizePhoneName(phone?.name ?: "Phone")
+    val subtitle = localizeSubtitle(
+        phone?.subtitle ?: if (quickAccessAvailable) "Cross-Device Services" else "Internal Storage",
+    ).orEmpty()
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         shape = RoundedCornerShape(12.dp),
         color = cs.surfaceContainerHigh,
         tonalElevation = 1.dp,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
-                Icon(Icons.Outlined.Smartphone, null, Modifier.size(24.dp), tint = cs.primary)
-                Column(Modifier.padding(start = 12.dp, end = 12.dp)) {
-                    Text("$phoneName · $displaySubtitle", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                    Text(stringResource(R.string.phone_banner_paired_desc), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    Text(stringResource(R.string.phone_privilege_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 620.dp
+            val actions: @Composable () -> Unit = {
                 if (quickAccessAvailable) {
-                    Button(onClick = { vm.openCrossDevicePhoneInSystemFiles() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    Button(onClick = { vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Smartphone, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.phone_action_browse_in_files), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium)
+                        Text("Browse in Files", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(onClick = { vm.openQuickShareFolder() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    OutlinedButton(onClick = { vm.openQuickShareFolder() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.phone_quick_share), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium)
+                        Text("Quick Share", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 } else {
-                    Button(onClick = { vm.openQuickShareFolder() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                    Button(onClick = { vm.openQuickShareFolder() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.phone_quick_share), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium)
+                        Text("Quick Share", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 }
-                OutlinedButton(onClick = { vm.openPhoneHubSettings() }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                OutlinedButton(onClick = { vm.openPhoneHubSettings() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                     Icon(Icons.Outlined.Settings, null, Modifier.size(16.dp))
-                    Text(stringResource(R.string.phone_hub_label), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium)
+                    Text("Phone Hub", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                }
+            }
+            if (compact) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Smartphone, null, Modifier.size(24.dp), tint = cs.primary)
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text("$phoneName · $subtitle", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                            Text("Paired with laptop via Cross-Device Services / Phone Hub", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(stringResource(R.string.phone_privilege_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                    androidx.compose.foundation.layout.FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { actions() }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Outlined.Smartphone, null, Modifier.size(24.dp), tint = cs.primary)
+                        Column(Modifier.padding(start = 12.dp, end = 12.dp)) {
+                            Text("$phoneName · $subtitle", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                            Text("Paired with laptop via Cross-Device Services / Phone Hub", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(stringResource(R.string.phone_privilege_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { actions() }
                 }
             }
         }
@@ -271,13 +368,27 @@ private fun PhoneQuickAccessBanner(
 @Composable
 private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier {
     val activity = LocalContext.current.findActivity()
+    val windowDragId = LocalWindowDragId.current
     val cs = MaterialTheme.colorScheme
     val hovering = remember { mutableStateOf(false) }
-    val target = remember(dest, activity) {
+    val target = remember(dest, activity, windowDragId) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 hovering.value = false
                 val de = event.toAndroidDragEvent()
+                val sameWinState = de.localState as? WayfinderDragLocalState
+                if (sameWinState != null && sameWinState.windowId == windowDragId) {
+                    return false
+                }
+                @Suppress("UNCHECKED_CAST")
+                val localPaths = sameWinState?.paths ?: (de.localState as? List<String>)
+                if (!localPaths.isNullOrEmpty()) {
+                    val copy = sameWinState?.initialCopyMode ?: false
+                    if (dest !in localPaths && (copy || localPaths.any { FsPath.parent(it) != dest })) {
+                        vm.dropOn(dest, localPaths, copy = copy)
+                    }
+                    return true
+                }
                 val clip = de.clipData ?: return false
                 val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
                 if (uris.isEmpty()) return false
@@ -292,7 +403,19 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
     }
     return this
         .dragAndDropTarget(
-            shouldStartDragAndDrop = { e -> (!FsPath.isReadOnly(dest) || dest == FsPath.PHONE_ROOT) && e.mimeTypes().isNotEmpty() },
+            shouldStartDragAndDrop = { e ->
+                val mimes = e.mimeTypes()
+                if (com.droid.wayfinder.data.MIME_WAYFINDER_TAB in mimes) {
+                    false
+                } else {
+                    val local = runCatching { e.toAndroidDragEvent().localState as? WayfinderDragLocalState }.getOrNull()
+                    if (local != null && local.windowId == windowDragId) {
+                        false
+                    } else {
+                        (!FsPath.isReadOnly(dest) || dest == FsPath.PHONE_ROOT) && mimes.isNotEmpty()
+                    }
+                }
+            },
             target = target,
         )
         .then(if (hovering.value) Modifier.border(2.dp, cs.primary, RoundedCornerShape(12.dp)).background(cs.primary.copy(alpha = 0.06f)) else Modifier)
@@ -323,129 +446,193 @@ fun MarkBadges(s: AppState, path: String, modifier: Modifier = Modifier, dot: Dp
 @Composable
 private fun CenterMessage(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, body: String?, actions: @Composable () -> Unit = {}) {
     val cs = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
+        Arrangement.Center,
+        Alignment.CenterHorizontally,
+    ) {
         Icon(icon, null, Modifier.size(56.dp), tint = cs.onSurfaceVariant.copy(alpha = 0.6f))
         Text(title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         if (body != null) Text(body, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, textAlign = TextAlign.Center)
         androidx.compose.foundation.layout.FlowRow(
-            Modifier.padding(top = 16.dp),
+            Modifier.padding(top = 16.dp).trackContentAuxFocus("center_msg_actions"),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) { actions() }
     }
 }
 
+private fun emptyBtnMod(): Modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
+
 @Composable
 private fun ErrorView(vm: BrowserViewModel, tab: TabState) {
     val e = tab.error!!
+    val btnMod = emptyBtnMod()
     CenterMessage(Icons.Outlined.ErrorOutline, "Can't open this location", e.message) {
         if (FsPath.isGdrive(tab.path)) {
             val email = tab.path.removePrefix("gdrive://").substringBefore('/')
-            Button({ vm.requestMountSaf(email) }) { Text("Mount via File Picker (SAF)") }
+            Button({ vm.requestMountSaf(email) }, modifier = btnMod) { Text("Mount via File Picker (SAF)") }
         }
         if (e.authHost != null) {
             if (FsPath.isOneDrive(e.authHost)) {
                 val accId = e.authHost.removePrefix("onedrive://").substringBefore('/').takeIf { it.isNotBlank() }
-                Button({ vm.showConnectOneDriveDialog(accId) }) { Text("Sign in") }
+                Button({ vm.showConnectOneDriveDialog(accId) }, modifier = btnMod) { Text("Sign in") }
+            } else if (FsPath.isDropbox(e.authHost)) {
+                val accId = e.authHost.removePrefix("dropbox://").substringBefore('/').takeIf { it.isNotBlank() }
+                Button({ vm.showConnectDropboxDialog(accId) }, modifier = btnMod) { Text("Sign in") }
             } else {
-                Button({ vm.showDialog(Dialog.SmbAuth(e.authHost)) }) { Text("Sign in") }
+                Button({ vm.showDialog(Dialog.SmbAuth(e.authHost)) }, modifier = btnMod) { Text("Sign in") }
             }
         }
-        OutlinedButton({ vm.refresh() }) { Text("Retry") }
-        if (tab.canGoBack) OutlinedButton({ vm.back() }) { Text("Go back") }
+        OutlinedButton({ vm.refresh() }, modifier = btnMod) { Text("Retry") }
+        if (tab.canGoBack) OutlinedButton({ vm.back() }, modifier = btnMod) { Text("Go back") }
     }
 }
 
 @Composable
 private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
     val menu = LocalMenu.current
+    val vc = LocalViewConfiguration.current
     var origin by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
     Box(
         Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }.pointerInput(Unit) {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
+                val down = awaitFirstDown(requireUnconsumed = true)
                 if (currentEvent.buttons.isSecondaryPressed) {
-                    down.consume(); menu.show(origin + down.position, backgroundMenu(vm, vm.state.value))
+                    down.consume()
+                    menu.show(origin + down.position, backgroundMenu(vm, vm.state.value))
+                    waitForUpOrCancellation()?.consume()
+                    return@awaitEachGesture
+                }
+                if (!down.isPrecise()) {
+                    val deadline = down.uptimeMillis + vc.longPressTimeoutMillis
+                    while (true) {
+                        val now = currentEvent.changes.firstOrNull { it.id == down.id }?.uptimeMillis ?: down.uptimeMillis
+                        val rem = deadline - now
+                        if (rem <= 0L) {
+                            try {
+                                menu.openingGestureActive = true
+                                menu.show(origin + down.position, backgroundMenu(vm, vm.state.value))
+                                waitForUpOrCancellation()?.consume()
+                            } finally {
+                                menu.openingGestureActive = false
+                            }
+                            break
+                        }
+                        val ev = withTimeoutOrNull(rem) { awaitPointerEvent(PointerEventPass.Main) }
+                        if (ev == null) {
+                            try {
+                                menu.openingGestureActive = true
+                                menu.show(origin + down.position, backgroundMenu(vm, vm.state.value))
+                                waitForUpOrCancellation()?.consume()
+                            } finally {
+                                menu.openingGestureActive = false
+                            }
+                            break
+                        }
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (ch.isConsumed || (ch.position - down.position).getDistance() > vc.touchSlop) break
+                        if (ch.uptimeMillis >= deadline) {
+                            val stillDown = ch.pressed
+                            if (!stillDown) {
+                                ch.consume()
+                                menu.show(origin + ch.position, backgroundMenu(vm, vm.state.value))
+                            } else {
+                                try {
+                                    menu.openingGestureActive = true
+                                    menu.show(origin + ch.position, backgroundMenu(vm, vm.state.value))
+                                    waitForUpOrCancellation()?.consume()
+                                } finally {
+                                    menu.openingGestureActive = false
+                                }
+                            }
+                            break
+                        }
+                        if (!ch.pressed) break
+                    }
                 }
             }
         },
     ) {
         when {
             tab.query.isNotBlank() -> if (tab.searching) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-            else {
-                val scopeText = if (tab.searchFilter.scope == SearchScope.Everywhere) stringResource(R.string.empty_search_scope_everywhere) else stringResource(R.string.empty_search_scope_folder)
-                val filterText = if (tab.searchFilter.category.ordinal != 0 || tab.searchFilter.modified.ordinal != 0) stringResource(R.string.empty_search_with_filters) else "。"
-                CenterMessage(
-                    Icons.Outlined.SearchOff, stringResource(R.string.empty_search_title),
-                    icuStringResource(R.string.empty_search_body, tab.query, scopeText, filterText),
-                )
+            else CenterMessage(
+                Icons.Outlined.SearchOff, stringResource(R.string.empty_search_title),
+                "Nothing matches “${tab.query}” " + (if (tab.searchFilter.scope == SearchScope.Everywhere) "on this device" else "in this folder or its subfolders") +
+                    (if (tab.searchFilter.category.ordinal != 0 || tab.searchFilter.modified.ordinal != 0) " with the current filters." else "."),
+            )
+            tab.path == FsPath.RECENTS_ROOT && !tab.recentsFilter.isDefault -> CenterMessage(
+                Icons.Outlined.SearchOff,
+                stringResource(R.string.empty_recents_filtered_title),
+                stringResource(R.string.empty_recents_filtered_body),
+            ) {
+                OutlinedButton({ vm.setRecentsFilter(RecentsFilter(), tab.id) }, modifier = emptyBtnMod()) {
+                    Text(stringResource(R.string.action_clear_filters))
+                }
             }
-            tab.path == FsPath.RECENTS_ROOT -> CenterMessage(Icons.Outlined.History, stringResource(R.string.empty_recents_title), stringResource(R.string.empty_recents_body))
-            tab.path == FsPath.STARRED_ROOT -> CenterMessage(Icons.Outlined.StarOutline, stringResource(R.string.empty_starred_title), stringResource(R.string.empty_starred_body))
+            tab.path == FsPath.RECENTS_ROOT -> CenterMessage(Icons.Outlined.History, stringResource(R.string.empty_recents_title), "Files changed in the last 30 days appear here.")
+            tab.path == FsPath.STARRED_ROOT -> CenterMessage(Icons.Outlined.StarOutline, stringResource(R.string.empty_starred_title), "Right-click a file or folder and choose “Add to Starred”.")
             tab.path == FsPath.PHONE_ROOT -> {
                 val isUsbMtp = s.pairedPhone?.transport == com.droid.wayfinder.data.PhoneTransport.USB_MTP
                 val note = stringResource(R.string.phone_privilege_note)
-                val phoneHeading = s.pairedPhone?.name?.let { localizePhoneName(it) }
-                    ?: if (s.quickAccessAvailable) stringResource(R.string.phone_cross_device_title)
-                    else stringResource(R.string.phone_connect_storage_title)
-                val pairedName = s.pairedPhone?.name?.let { localizePhoneName(it) } ?: phoneHeading
+                val btnMod = emptyBtnMod()
                 CenterMessage(
                     Icons.Outlined.Smartphone,
-                    phoneHeading,
+                    s.pairedPhone?.name ?: if (s.quickAccessAvailable) "Cross-Device Phone" else "Connect Phone Storage",
                     when {
                         s.pairedPhone != null && !s.pairedPhone.isMounted && isUsbMtp ->
-                            icuStringResource(R.string.phone_empty_usb_unmounted, pairedName)
+                            "Select ${s.pairedPhone.name} in the system folder picker once to browse all folders over USB File Transfer (MTP)."
                         s.quickAccessAvailable ->
-                            stringResource(R.string.phone_empty_quick_access)
+                            "Open your Cross-Device phone in a side-by-side Files window (and drag files straight into Wayfinder), import files wirelessly, or connect over USB File Transfer (MTP) to mount phone folders."
                         s.pairedPhone != null && !s.pairedPhone.isMounted ->
-                            icuStringResource(R.string.phone_empty_paired_unmounted, pairedName)
+                            "Import files wirelessly from ${s.pairedPhone.name} via Cross-Device Services, or connect over USB File Transfer (MTP) to mount full phone folders."
                         else ->
-                            stringResource(R.string.phone_empty_default)
+                            "Import files wirelessly from a phone linked in Cross-Device Services (Phone Hub), or connect via USB File Transfer (MTP) to mount phone folders."
                     } + "\n\n$note",
                 ) {
                     if (isUsbMtp) {
-                        Button({ vm.requestMountPhoneStorage(s.pairedPhone) }) {
+                        Button({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) {
                             Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp))
-                            Text(stringResource(R.string.phone_action_mount_usb_folders), Modifier.padding(start = 6.dp))
+                            Text("Mount USB phone folders…", Modifier.padding(start = 6.dp))
                         }
                         if (s.quickAccessAvailable) {
-                            OutlinedButton({ vm.openCrossDevicePhoneInSystemFiles() }) { Text(stringResource(R.string.phone_action_browse_files_window)) }
+                            OutlinedButton({ vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod) { Text("Browse phone in Files window") }
                         }
-                        OutlinedButton({ vm.requestImportFromPhone() }) { Text(stringResource(R.string.phone_action_import_files)) }
+                        OutlinedButton({ vm.requestImportFromPhone() }, modifier = btnMod) { Text("Import files…") }
                     } else if (s.quickAccessAvailable) {
-                        Button({ vm.openCrossDevicePhoneInSystemFiles() }) {
+                        Button({ vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod) {
                             Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp))
-                            Text(stringResource(R.string.phone_action_browse_files_window), Modifier.padding(start = 6.dp))
+                            Text("Browse phone in Files window", Modifier.padding(start = 6.dp))
                         }
-                        OutlinedButton({ vm.requestImportFromPhone() }) { Text(stringResource(R.string.phone_action_import_from_phone)) }
-                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }) { Text(stringResource(R.string.phone_action_mount_usb_mtp)) }
+                        OutlinedButton({ vm.requestImportFromPhone() }, modifier = btnMod) { Text("Import files from phone…") }
+                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) { Text("Mount USB phone (MTP)…") }
                     } else {
-                        Button({ vm.requestImportFromPhone() }) {
+                        Button({ vm.requestImportFromPhone() }, modifier = btnMod) {
                             Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp))
-                            Text(stringResource(R.string.phone_action_import_from_phone), Modifier.padding(start = 6.dp))
+                            Text("Import files from phone…", Modifier.padding(start = 6.dp))
                         }
-                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }) { Text(stringResource(R.string.phone_action_mount_usb_mtp)) }
+                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) { Text("Mount USB phone (MTP)…") }
                     }
                     if (!s.bluetoothPermissionGranted) {
-                        OutlinedButton({ vm.requestBluetoothPermission() }) { Text(stringResource(R.string.phone_action_allow_bluetooth)) }
+                        OutlinedButton({ vm.requestBluetoothPermission() }, modifier = btnMod) { Text("Allow Bluetooth detection") }
                     }
-                    OutlinedButton({ vm.openPhoneHubSettings() }) { Text(stringResource(R.string.action_phone_hub_settings)) }
-                    OutlinedButton({ vm.openQuickShareFolder() }) { Text(stringResource(R.string.phone_action_quick_share_folder)) }
+                    OutlinedButton({ vm.openPhoneHubSettings() }, modifier = btnMod) { Text("Phone Hub settings") }
+                    OutlinedButton({ vm.openQuickShareFolder() }, modifier = btnMod) { Text("Quick Share folder") }
                 }
             }
-            FsPath.tagOf(tab.path) != null -> CenterMessage(Icons.AutoMirrored.Outlined.Label, icuStringResource(R.string.empty_tagged_title, FsPath.name(tab.path)), stringResource(R.string.empty_tagged_body))
-            FsPath.isZip(tab.path) -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_archive_title), null)
+            FsPath.tagOf(tab.path) != null -> CenterMessage(Icons.AutoMirrored.Outlined.Label, "Nothing tagged “${FsPath.name(tab.path)}”", "Right-click items and choose Color tags to label them.")
+            FsPath.isZip(tab.path) -> CenterMessage(Icons.Outlined.FolderOpen, "This folder in the archive is empty", null)
             tab.path == FsPath.SMB_ROOT -> CenterMessage(
-                Icons.Outlined.WifiFind, if (s.scanning) stringResource(R.string.empty_servers_scanning) else stringResource(R.string.empty_servers_none),
-                stringResource(R.string.empty_servers_hint),
-            ) { Button({ vm.showConnectDialog() }) { Text(stringResource(R.string.empty_servers_connect)) }; OutlinedButton({ vm.refresh() }) { Text(stringResource(R.string.empty_servers_rescan)) } }
-            tab.path == FsPath.TRASH_ROOT -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_trash_title), stringResource(R.string.empty_trash_body))
+                Icons.Outlined.WifiFind, if (s.scanning) "Looking for servers…" else "No servers found",
+                "Connect to a server by address, e.g. smb://nas/media, davs://cloud/dav or ftp://host",
+            ) { Button({ vm.showConnectDialog() }, modifier = emptyBtnMod()) { Text("Connect to server") }; OutlinedButton({ vm.refresh() }, modifier = emptyBtnMod()) { Text("Rescan") } }
+            tab.path == FsPath.TRASH_ROOT -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_trash_title), "Deleted files appear here until you empty the Trash.")
             !s.showHidden && tab.entries.any { it.isHidden } -> CenterMessage(
                 Icons.Outlined.FolderOpen,
                 stringResource(R.string.empty_only_hidden_title),
                 icuStringResource(R.string.empty_only_hidden_body_plural, tab.entries.count { it.isHidden }),
-            ) { Button({ vm.toggleHidden() }) { Text(stringResource(R.string.action_show_hidden_files)) } }
-            else -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_folder_title), stringResource(R.string.empty_folder_body))
+            ) { Button({ vm.toggleHidden() }, modifier = emptyBtnMod()) { Text(stringResource(R.string.action_show_hidden_files)) } }
+            else -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_folder_title), "Right-click or press Ctrl+Shift+N to create a new folder.")
         }
     }
 }
@@ -454,15 +641,26 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
 private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries: List<FileEntry>, active: Boolean) {
     val menu = LocalMenu.current
     val density = LocalDensity.current
-    val rb = remember(tab.id) { RubberBandState() }
+    val focusCoord = LocalFocusCoordinator.current
+    val rb = remember(tab.id, tab.viewMode) { RubberBandState() }
     val scrolls = remember { ScrollStates() }
     val listState = scrolls.lists.getOrPut(tab.id) { LazyListState() }
     val gridState = scrolls.grids.getOrPut(tab.id) { LazyGridState() }
-    var origin by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
-    val cs = MaterialTheme.colorScheme
+    val visiblePaths = remember(entries) { entries.mapTo(HashSet(entries.size)) { it.path } }
+
+    val rovingPath = remember(entries, tab.focused) {
+        tab.focused?.takeIf { f -> entries.any { it.path == f } } ?: entries.firstOrNull()?.path
+    }
+    LaunchedEffect(active, tab.id, tab.path, rovingPath) {
+        if (active && rovingPath != null && !focusCoord.nonListZoneFocused && s.dialog == null && !s.addressEditing && !s.paletteOpen && !s.textFocus) {
+            withFrameNanos { }
+            focusCoord.focusFileList()
+        }
+    }
 
     // Reset scroll when navigating within a tab (but not when switching tabs).
     LaunchedEffect(tab.id, tab.path) {
+        rb.clear()
         if (scrolls.lastPath[tab.id] != tab.path) {
             scrolls.lastPath[tab.id] = tab.path
             listState.scrollToItem(0); gridState.scrollToItem(0)
@@ -489,7 +687,6 @@ private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries:
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .onGloballyPositioned { origin = it.positionInRoot() }
             .pointerInput(Unit) {
                 // Ctrl + scroll zooms the grid.
                 awaitPointerEventScope {
@@ -502,13 +699,7 @@ private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries:
                         }
                     }
                 }
-            }
-            .rubberBand(
-                rb,
-                onSelect = { set, additive -> vm.setSelection(if (additive) tab.selection + set else set) },
-                onEmptyClick = { vm.clearSelection() },
-                onSecondary = { vm.clearSelection(); menu.show(it, backgroundMenu(vm, vm.state.value)) },
-            ),
+            },
     ) {
         val width = maxWidth
         when (tab.viewMode) {
@@ -516,33 +707,64 @@ private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries:
                 val cell = s.gridSize.dp + 12.dp
                 val cols = (with(density) { constraints.maxWidth.toDp() } / cell).toInt().coerceAtLeast(1)
                 LaunchedEffect(cols, constraints.maxHeight, active) { if (active) vm.setGridColumns(cols, (constraints.maxHeight / density.density / 120f).toInt().coerceAtLeast(3)) }
-                LazyVerticalGrid(
-                    GridCells.Adaptive(cell), Modifier.fillMaxSize(), gridState,
-                    contentPadding = PaddingValues(12.dp),
-                ) {
-                    items(entries, key = { it.path }) { e -> GridCell(vm, s, tab, e, rb) }
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        Modifier.fillMaxSize().rubberBand(
+                            state = rb,
+                            currentSelection = { vm.state.value.tabById(tab.id)?.selection.orEmpty() },
+                            validPaths = { visiblePaths },
+                            canDragPath = { p -> canDragEntry(vm.state.value.tabById(tab.id) ?: tab, p) },
+                            scrollBy = { delta -> gridState.scrollBy(delta) },
+                            canScrollUp = { gridState.canScrollBackward },
+                            canScrollDown = { gridState.canScrollForward },
+                            onSelect = { set -> vm.setSelection(set, tab.id) },
+                            onEmptyClick = { vm.clearSelection(tab.id) },
+                            onSecondary = { vm.clearSelection(tab.id); menu.show(it, backgroundMenu(vm, vm.state.value)) },
+                            onDragEnd = { vm.syncFocusToSelection(tab.id, interiorVisibleGridPaths(gridState)) },
+                        ),
+                    ) {
+                        LazyVerticalGrid(
+                            GridCells.Adaptive(cell), Modifier.fillMaxSize(), gridState,
+                            contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 16.dp, bottom = 96.dp),
+                        ) {
+                            items(entries, key = { it.path }) { e -> GridCell(vm, s, tab, e, rb, isRovingTarget = active && e.path == rovingPath) }
+                        }
+                        MarqueeOverlay(rb)
+                    }
+                    LazyGridScrollbar(gridState, Modifier.align(Alignment.CenterEnd))
                 }
             }
             else -> {
                 val details = tab.viewMode == ViewMode.Details
-                LaunchedEffect(active, details) { if (active) vm.setGridColumns(1, (constraints.maxHeight / density.density / (if (details) 40f else 32f)).toInt().coerceAtLeast(3)) }
+                LaunchedEffect(active, details) { if (active) vm.setGridColumns(1, (constraints.maxHeight / density.density / (if (details) 48f else 44f)).toInt().coerceAtLeast(3)) }
                 Column(Modifier.fillMaxSize()) {
                     if (details) DetailsHeader(vm, s, tab, width)
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), listState, contentPadding = PaddingValues(vertical = 4.dp)) {
-                        items(entries, key = { it.path }) { e -> EntryRow(vm, s, tab, e, rb, details, width) }
-                        item("filler") { Box(Modifier.fillParentMaxHeightCompat().fillMaxWidth()) }
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(
+                            Modifier.fillMaxSize().rubberBand(
+                                state = rb,
+                                currentSelection = { vm.state.value.tabById(tab.id)?.selection.orEmpty() },
+                                validPaths = { visiblePaths },
+                                canDragPath = { p -> canDragEntry(vm.state.value.tabById(tab.id) ?: tab, p) },
+                                scrollBy = { delta -> listState.scrollBy(delta) },
+                                canScrollUp = { listState.canScrollBackward },
+                                canScrollDown = { listState.canScrollForward },
+                                onSelect = { set -> vm.setSelection(set, tab.id) },
+                                onEmptyClick = { vm.clearSelection(tab.id) },
+                                onSecondary = { vm.clearSelection(tab.id); menu.show(it, backgroundMenu(vm, vm.state.value)) },
+                                onDragEnd = { vm.syncFocusToSelection(tab.id, interiorVisibleListPaths(listState)) },
+                            ),
+                        ) {
+                            LazyColumn(Modifier.fillMaxSize(), listState, contentPadding = PaddingValues(vertical = 4.dp)) {
+                                items(entries, key = { it.path }) { e -> EntryRow(vm, s, tab, e, rb, details, width, isRovingTarget = active && e.path == rovingPath) }
+                                item("filler") { Box(Modifier.fillParentMaxHeightCompat().fillMaxWidth()) }
+                            }
+                            MarqueeOverlay(rb)
+                        }
+                        LazyListScrollbar(listState, Modifier.align(Alignment.CenterEnd))
                     }
                 }
             }
-        }
-        val r = rb.rect
-        if (r != null) {
-            val tl = r.topLeft - origin
-            Box(
-                Modifier.offset { androidx.compose.ui.unit.IntOffset(tl.x.toInt(), tl.y.toInt()) }
-                    .size(with(density) { r.width.toDp() }, with(density) { r.height.toDp() })
-                    .background(cs.primary.copy(alpha = 0.14f)).border(1.dp, cs.primary.copy(alpha = 0.6f)),
-            )
         }
     }
 }
@@ -550,27 +772,112 @@ private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries:
 // Spacer item that gives rubber-band/context-click room below the last row.
 private fun Modifier.fillParentMaxHeightCompat(): Modifier = this.height(160.dp)
 
-private const val DATE_W = 168
-private const val TYPE_W = 132
-private const val SIZE_W = 88
-private const val TAGS_W = 84
-private const val PERMS_W = 100
+private fun interiorVisibleListPaths(state: LazyListState): List<String> {
+    val info = state.layoutInfo.visibleItemsInfo
+    val interior = if (info.size >= 3) info.subList(1, info.size - 1) else info
+    val mapped = interior.mapNotNull { (it.key as? String)?.takeIf { k -> k != "filler" } }
+    return mapped.ifEmpty { info.mapNotNull { (it.key as? String)?.takeIf { k -> k != "filler" } } }
+}
 
-private fun showTagsCol(s: AppState, effectiveWidth: Dp) = s.tagsColumn && effectiveWidth > 440.dp
-private fun showPermsCol(s: AppState, effectiveWidth: Dp) = s.permsColumn && effectiveWidth > 480.dp
+private fun interiorVisibleGridPaths(state: LazyGridState): List<String> {
+    val info = state.layoutInfo.visibleItemsInfo
+    val interior = if (info.size >= 2) info.subList(0, info.size - 1) else info
+    val mapped = interior.mapNotNull { it.key as? String }
+    return mapped.ifEmpty { info.mapNotNull { it.key as? String } }
+}
 
-/** Right-click menu of the Details header: toggles the optional columns. */
+private const val ROW_FIXED_OVERHEAD_DP = 82f // 48dp row horizontal padding + 34dp leading icon/gap
+
+/** Returns the visible metadata columns in order that fit within [widthDp] while keeping `Name >= 140.dp`. */
+internal fun visibleColumnsForWidthDp(s: AppState, widthDp: Float, fontScale: Float = 1f): List<SortKey> {
+    val scale = fontScale.coerceIn(1f, 1.35f)
+    val availableForMetadataDp = (widthDp - ROW_FIXED_OVERHEAD_DP - MIN_NAME_COLUMN_WIDTH_DP).coerceAtLeast(0f)
+    val out = ArrayList<SortKey>(s.columnOrder.size)
+    var usedDp = 0f
+    for (col in s.columnOrder) {
+        if (col == SortKey.Name || !s.isColumnVisible(col)) continue
+        val colWidthDp = s.columnWidth(col) * scale
+        if (usedDp + colWidthDp <= availableForMetadataDp + 0.5f) {
+            out += col
+            usedDp += colWidthDp
+        } else {
+            break
+        }
+    }
+    return out
+}
+
+/** Returns the visible metadata columns in order that fit within [width] while keeping `Name >= 140.dp`. */
+internal fun visibleColumnsForWidth(s: AppState, width: Dp, fontScale: Float = 1f): List<SortKey> =
+    visibleColumnsForWidthDp(s, width.value, fontScale)
+
+/** Right-click menu of the Details header: toggles all metadata columns and offers Reset columns. */
 fun columnsMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> = listOf(
-    MenuEntry.Item(vm.str(R.string.overflow_tags_column), Icons.AutoMirrored.Outlined.Label, checked = s.tagsColumn) { vm.toggleTagsColumn() },
-    MenuEntry.Item(vm.str(R.string.overflow_perms_column), Icons.Outlined.Lock, checked = s.permsColumn) { vm.togglePermsColumn() },
+    MenuEntry.Item(vm.str(R.string.menu_modified_column), Icons.Outlined.History, checked = s.modifiedColumn) { vm.toggleModifiedColumn() },
+    MenuEntry.Item(vm.str(R.string.menu_type_column), Icons.Outlined.ViewColumn, checked = s.typeColumn) { vm.toggleTypeColumn() },
+    MenuEntry.Item(vm.str(R.string.menu_size_column), Icons.Outlined.ViewHeadline, checked = s.sizeColumn) { vm.toggleSizeColumn() },
+    MenuEntry.Item(vm.str(R.string.menu_tags_column), Icons.AutoMirrored.Outlined.Label, checked = s.tagsColumn) { vm.toggleTagsColumn() },
+    MenuEntry.Item(vm.str(R.string.menu_perms_column), Icons.Outlined.Lock, checked = s.permsColumn) { vm.togglePermsColumn() },
+    MenuEntry.Divider,
+    MenuEntry.Item(vm.str(R.string.action_reset_columns), Icons.Outlined.Refresh) { vm.resetColumns() },
 )
+
+private val COLUMN_DIVIDER_GUTTER = 10.dp
+private val COLUMN_END_PAD = 4.dp
+
+/** Builds a crisp column-resize pointer icon (`←|→`: vertical line with left/right arrows). */
+private fun createColumnResizePointerIcon(ctx: android.content.Context): PointerIcon {
+    return try {
+        val d = ctx.resources.displayMetrics.density.coerceIn(1f, 4f)
+        val sizePx = (24f * d).roundToInt().coerceIn(24, 96)
+        val bmp = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.density = ctx.resources.displayMetrics.densityDpi
+        val canvas = android.graphics.Canvas(bmp)
+        fun u(dp: Float): Float = dp * (sizePx / 24f)
+        val path = android.graphics.Path().apply {
+            // Center vertical divider bar
+            moveTo(u(12f), u(4.5f))
+            lineTo(u(12f), u(19.5f))
+            // Left arrow (shaft + chevron)
+            moveTo(u(9.5f), u(12f))
+            lineTo(u(3.8f), u(12f))
+            moveTo(u(6.8f), u(8.8f))
+            lineTo(u(3.5f), u(12f))
+            lineTo(u(6.8f), u(15.2f))
+            // Right arrow (shaft + chevron)
+            moveTo(u(14.5f), u(12f))
+            lineTo(u(20.2f), u(12f))
+            moveTo(u(17.2f), u(8.8f))
+            lineTo(u(20.5f), u(12f))
+            lineTo(u(17.2f), u(15.2f))
+        }
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        paint.color = android.graphics.Color.WHITE
+        paint.strokeWidth = u(3.4f)
+        canvas.drawPath(path, paint)
+        paint.color = android.graphics.Color.BLACK
+        paint.strokeWidth = u(1.6f)
+        canvas.drawPath(path, paint)
+        val center = sizePx / 2f
+        PointerIcon(AndroidPointerIcon.create(bmp, center, center))
+    } catch (_: Throwable) {
+        PointerIcon(AndroidPointerIcon.getSystemIcon(ctx, AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW))
+    }
+}
 
 @Composable
 private fun DetailsHeader(vm: BrowserViewModel, s: AppState, tab: TabState, width: Dp) {
     val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
     val menu = LocalMenu.current
-    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
-    val effectiveWidth = width / fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale.coerceIn(1f, 1.35f)
+    val resizeCursor = remember(ctx, density.density) { createColumnResizePointerIcon(ctx) }
+    val visibleCols = visibleColumnsForWidth(s, width, fontScale)
     var origin by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
     Column {
         Row(
@@ -588,59 +895,321 @@ private fun DetailsHeader(vm: BrowserViewModel, s: AppState, tab: TabState, widt
             verticalAlignment = Alignment.CenterVertically,
         ) {
             @Composable
-            fun cell(label: String, key: SortKey, mod: Modifier, end: Boolean = false) {
-                val sortByLabel = stringResource(R.string.sort_by_column, label)
-                val sortDirDesc = if (tab.sortAsc) stringResource(R.string.sorted_ascending) else stringResource(R.string.sorted_descending)
+            fun headerLabel(label: String, key: SortKey, mod: Modifier, reorderable: Boolean = false) {
+                val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+                val dragMod = if (!reorderable) {
+                    Modifier
+                } else {
+                    Modifier
+                        .onGloballyPositioned { coordsHolder[0] = it }
+                        .pointerInput(key, fontScale, width) {
+                            val minTriggerPx = 40.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
+                                val touchSlopPx = viewConfiguration.touchSlop
+                                val startRootX = (coordsHolder[0]?.positionInRoot()?.x ?: 0f) + down.position.x
+                                var anchorRootX = startRootX
+                                var dragged = false
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (dragged) change.consume()
+                                        break
+                                    }
+                                    val curRootX = (coordsHolder[0]?.positionInRoot()?.x ?: 0f) + change.position.x
+                                    if (!dragged && abs(curRootX - startRootX) > touchSlopPx) {
+                                        dragged = true
+                                    }
+                                    if (dragged) {
+                                        // Consume once horizontal movement passes touchSlop so aborted (< 40.dp)
+                                        // or edge-bound drags cancel .clickable instead of triggering sort on release.
+                                        change.consume()
+                                        val dxPx = curRootX - anchorRootX
+                                        val curState = vm.state.value
+                                        val curVisible = visibleColumnsForWidth(curState, width, fontScale)
+                                        val idx = curVisible.indexOf(key)
+                                        if (idx >= 0) {
+                                            if (dxPx >= minTriggerPx && idx < curVisible.lastIndex) {
+                                                val neighbor = curVisible[idx + 1]
+                                                val neighborWidthPx = (curState.columnWidth(neighbor) * fontScale).dp.toPx()
+                                                vm.moveColumn(key, 1, scope = curVisible)
+                                                anchorRootX += neighborWidthPx.coerceAtLeast(minTriggerPx)
+                                            } else if (dxPx <= -minTriggerPx && idx > 0) {
+                                                val neighbor = curVisible[idx - 1]
+                                                val neighborWidthPx = (curState.columnWidth(neighbor) * fontScale).dp.toPx()
+                                                vm.moveColumn(key, -1, scope = curVisible)
+                                                anchorRootX -= neighborWidthPx.coerceAtLeast(minTriggerPx)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                }
                 Row(
-                    mod.fillMaxHeightCompat().clickable(role = Role.Button, onClickLabel = sortByLabel) { vm.setSort(key) },
+                    mod.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .trackContentAuxFocus("details_header_${key.name}")
+                        .focusRing(RoundedCornerShape(10.dp))
+                        .then(dragMod)
+                        .clickable(role = Role.Button, onClickLabel = "Sort by $label") { vm.setSort(key) },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (end) Arrangement.End else Arrangement.Start,
+                    horizontalArrangement = Arrangement.Start,
                 ) {
                     Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (tab.sortKey == key) Icon(
                         if (tab.sortAsc) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
-                        sortDirDesc, Modifier.padding(start = 4.dp).size(14.dp), tint = cs.onSurfaceVariant,
+                        if (tab.sortAsc) "Sorted ascending" else "Sorted descending", Modifier.padding(start = 4.dp).size(14.dp), tint = cs.onSurfaceVariant,
                     )
                 }
             }
             Box(Modifier.width(34.dp))
-            cell(stringResource(R.string.col_name), SortKey.Name, Modifier.weight(1f))
-            if (showTagsCol(s, effectiveWidth)) cell(stringResource(R.string.col_tags), SortKey.Tags, Modifier.width((TAGS_W * fontScale).dp))
-            if (showPermsCol(s, effectiveWidth)) cell(stringResource(R.string.col_permissions), SortKey.Permissions, Modifier.width((PERMS_W * fontScale).dp))
-            if (effectiveWidth > 520.dp) cell(stringResource(R.string.col_date_modified), SortKey.Modified, Modifier.width((DATE_W * fontScale).dp))
-            if (effectiveWidth > 760.dp) cell(stringResource(R.string.col_type), SortKey.Type, Modifier.width((TYPE_W * fontScale).dp))
-            cell(stringResource(R.string.col_size), SortKey.Size, Modifier.width((SIZE_W * fontScale).dp), end = true)
+            headerLabel(stringResource(R.string.col_name), SortKey.Name, Modifier.weight(1f).widthIn(min = MIN_NAME_COLUMN_WIDTH_DP.dp).padding(end = COLUMN_END_PAD))
+            for (col in visibleCols) {
+                key(col) {
+                    val colW = (s.columnWidth(col) * fontScale).dp
+                    val label = stringResource(col.headerRes)
+                    Row(
+                        Modifier.width(colW).fillMaxHeightCompat(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ColumnDividerHandle(
+                            vm = vm,
+                            col = col,
+                            label = label,
+                            fontScale = fontScale,
+                            containerWidth = width,
+                            resizeCursor = resizeCursor,
+                        )
+                        headerLabel(label, col, Modifier.weight(1f).padding(end = COLUMN_END_PAD), reorderable = true)
+                    }
+                }
+            }
         }
         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.6f))
     }
 }
 
-private fun Modifier.fillMaxHeightCompat(): Modifier = this.heightIn(min = 28.dp)
-
-/** Selection, drag-and-drop, click and context-menu behaviour shared by rows and grid cells. */
 @Composable
-private fun Modifier.entryInteractions(vm: BrowserViewModel, tab: TabState, e: FileEntry, rb: RubberBandState): Modifier {
+private fun ColumnDividerHandle(
+    vm: BrowserViewModel,
+    col: SortKey,
+    label: String,
+    fontScale: Float,
+    containerWidth: Dp,
+    resizeCursor: PointerIcon,
+) {
+    val cs = MaterialTheme.colorScheme
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    val handleDesc = stringResource(R.string.column_resize_handle_desc, label)
+    val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    Box(
+        Modifier.width(COLUMN_DIVIDER_GUTTER).fillMaxHeightCompat()
+            .hoverable(hover)
+            .pointerHoverIcon(resizeCursor)
+            .onGloballyPositioned { coordsHolder[0] = it }
+            .semantics { contentDescription = handleDesc }
+            .pointerInput(col, fontScale, containerWidth) {
+                var lastTapUpUptimeMs = -10_000L
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (currentEvent.buttons.isSecondaryPressed) return@awaitEachGesture
+                    val downTime = down.uptimeMillis
+                    val startRootX = (coordsHolder[0]?.positionInRoot()?.x ?: 0f) + down.position.x
+                    val initState = vm.state.value
+                    val curVisible = visibleColumnsForWidth(initState, containerWidth, fontScale)
+                    val colIdx = curVisible.indexOf(col)
+                    val leftCol = if (colIdx > 0) curVisible[colIdx - 1] else SortKey.Name
+                    val startRightW = initState.columnWidth(col)
+                    val startLeftW = if (leftCol != SortKey.Name) initState.columnWidth(leftCol) else 0f
+                    val maxFirstColW = if (leftCol == SortKey.Name) {
+                        val otherColsLogicalDp = curVisible.filter { it != col }
+                            .sumOf { initState.columnWidth(it).toDouble() }.toFloat()
+                        val availableLogicalDp = ((containerWidth.value - ROW_FIXED_OVERHEAD_DP - MIN_NAME_COLUMN_WIDTH_DP)
+                            .coerceAtLeast(0f)) / fontScale
+                        val maxFromAvailable = (availableLogicalDp - otherColsLogicalDp)
+                            .coerceIn(MIN_COLUMN_WIDTH_DP, MAX_COLUMN_WIDTH_DP)
+                        maxOf(startRightW, maxFromAvailable).coerceAtMost(MAX_COLUMN_WIDTH_DP)
+                    } else {
+                        MAX_COLUMN_WIDTH_DP
+                    }
+                    var dragged = false
+                    var upTime = downTime
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        upTime = change.uptimeMillis
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        val curRootX = (coordsHolder[0]?.positionInRoot()?.x ?: 0f) + change.position.x
+                        val dxPx = curRootX - startRootX
+                        if (!dragged && abs(dxPx) > 2f) {
+                            dragged = true
+                        }
+                        if (dragged) {
+                            change.consume()
+                            val deltaDp = (dxPx / density) / fontScale
+                            if (leftCol == SortKey.Name) {
+                                // Divider between Name (flex) and first metadata column: trades width with Name.
+                                val nextRightW = (startRightW - deltaDp).coerceIn(MIN_COLUMN_WIDTH_DP, maxFirstColW)
+                                vm.setColumnWidth(col, nextRightW)
+                            } else {
+                                // Interior divider between leftCol and col: trades width 1-for-1 between the two columns.
+                                val minDelta = maxOf(MIN_COLUMN_WIDTH_DP - startLeftW, startRightW - MAX_COLUMN_WIDTH_DP)
+                                val maxDelta = minOf(MAX_COLUMN_WIDTH_DP - startLeftW, startRightW - MIN_COLUMN_WIDTH_DP)
+                                val effectiveDelta = if (minDelta <= maxDelta) deltaDp.coerceIn(minDelta, maxDelta) else 0f
+                                vm.setColumnWidths(
+                                    mapOf(
+                                        leftCol to (startLeftW + effectiveDelta),
+                                        col to (startRightW - effectiveDelta),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (!dragged) {
+                        if (downTime - lastTapUpUptimeMs <= viewConfiguration.doubleTapTimeoutMillis) {
+                            if (leftCol == SortKey.Name) {
+                                vm.resetColumnWidth(col)
+                            } else {
+                                vm.resetColumnWidths(leftCol, col)
+                            }
+                            lastTapUpUptimeMs = -10_000L
+                        } else {
+                            lastTapUpUptimeMs = upTime
+                        }
+                    } else {
+                        lastTapUpUptimeMs = -10_000L
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.width(if (hovered) 2.dp else 1.dp).height(16.dp)
+                .background(if (hovered) cs.primary else cs.outlineVariant.copy(alpha = 0.6f)),
+        )
+    }
+}
+
+private fun Modifier.fillMaxHeightCompat(): Modifier = this.heightIn(min = 48.dp)
+
+private fun canDragEntry(tab: TabState, path: String): Boolean =
+    !FsPath.isVirtual(path) && tab.path != FsPath.SMB_ROOT
+
+/** Tracks icon + name (+ optional subtitle) bounds in root coordinates so row whitespace can start marquee selection. */
+private class RowHandleTracker(private val rb: RubberBandState, private val path: String) {
+    private var row: androidx.compose.ui.geometry.Rect? = null
+    private var icon: androidx.compose.ui.geometry.Rect? = null
+    private var name: androidx.compose.ui.geometry.Rect? = null
+    private var sub: androidx.compose.ui.geometry.Rect? = null
+
+    fun onRow(r: androidx.compose.ui.geometry.Rect?) {
+        row = r
+        if (r == null) rb.dragHandleBounds.remove(path) else sync()
+    }
+    fun onIcon(r: androidx.compose.ui.geometry.Rect) { icon = r; sync() }
+    fun onName(r: androidx.compose.ui.geometry.Rect) { name = r; sync() }
+    fun onSub(r: androidx.compose.ui.geometry.Rect?) { sub = r; sync() }
+
+    private fun sync() {
+        val r = row ?: return
+        val parts = listOfNotNull(icon, name, sub)
+        if (parts.isEmpty()) {
+            rb.dragHandleBounds.remove(path)
+            return
+        }
+        val left = parts.minOf { it.left }.coerceAtLeast(r.left)
+        val right = parts.maxOf { it.right }.coerceAtMost(r.right)
+        rb.dragHandleBounds[path] = androidx.compose.ui.geometry.Rect(left, r.top, right, r.bottom)
+    }
+}
+
+/** Selection, drag-and-drop, click, keyboard focus, and context-menu behaviour shared by rows and grid cells. */
+@Composable
+private fun Modifier.entryInteractions(
+    vm: BrowserViewModel,
+    tab: TabState,
+    e: FileEntry,
+    rb: RubberBandState,
+    focusShape: Shape,
+    isRovingTarget: Boolean,
+    handleTracker: RowHandleTracker? = null,
+): Modifier {
     val menu = LocalMenu.current
+    val focusCoord = LocalFocusCoordinator.current
+    val touchLongPressSelectsOnly = LocalTouchLongPressSelectsOnly.current
+    val haptics = LocalHapticFeedback.current
+    val itemFocusRequester = remember { FocusRequester() }
     val selected = e.path in tab.selection
-    val openLabel = stringResource(R.string.sidebar_open_target, e.name)
-    DisposableEffect(e.path) { onDispose { rb.itemBounds.remove(e.path) } }
+    DisposableEffect(rb, e.path) {
+        onDispose {
+            rb.itemBounds.remove(e.path)
+            rb.dragHandleBounds.remove(e.path)
+        }
+    }
+    DisposableEffect(isRovingTarget, itemFocusRequester) {
+        if (isRovingTarget) focusCoord.activeFileListRequester = itemFocusRequester
+        onDispose {
+            if (focusCoord.activeFileListRequester === itemFocusRequester) {
+                focusCoord.activeFileListRequester = null
+            }
+        }
+    }
+    LaunchedEffect(isRovingTarget) {
+        val st = vm.state.value
+        if (isRovingTarget && !focusCoord.nonListZoneFocused && st.dialog == null && !st.addressEditing && !st.paletteOpen && !st.textFocus) {
+            runCatching { itemFocusRequester.requestFocus() }
+        }
+    }
     val dropPath = if (e.isDir && !selected && !e.isServer) e.path else null
     return this
-        .onGloballyPositioned { rb.itemBounds[e.path] = it.boundsInRoot() }
+        .onGloballyPositioned {
+            val bounds = rb.recordItemCoordinates(e.path, it)
+            handleTracker?.onRow(bounds)
+        }
+        .keyboardFocusableItem(
+            shape = focusShape,
+            canFocus = isRovingTarget,
+            allowSpacebar = false,
+            focusRequester = if (isRovingTarget) itemFocusRequester else null,
+            onActivate = { _, _ -> vm.open(e) },
+            onContextMenu = { off ->
+                vm.setSelectionIfNotSelected(e.path)
+                menu.show(off, fileMenu(vm, vm.state.value, e))
+            },
+        )
         .dropTarget(dropPath)
         .dragSource(
             e.path,
-            paths = { vm.state.value.active.let { t -> if (e.path in t.selection) t.selection.toList() else listOf(e.path) }.filter { !FsPath.isVirtual(it) && !(vm.state.value.active.path == FsPath.SMB_ROOT) } },
+            paths = {
+                val st = vm.state.value
+                val t = st.tabById(tab.id) ?: st.active
+                val visibleSel = t.selectedEntries(st.showHidden).map { it.path }
+                (if (e.path in visibleSel) visibleSel else listOf(e.path)).filter { canDragEntry(t, it) }
+            },
             onStart = { vm.setSelectionIfNotSelected(e.path) },
+            canDrag = { rootPos ->
+                val st = vm.state.value
+                val t = st.tabById(tab.id) ?: st.active
+                val visibleSel = t.selectedEntries(st.showHidden).mapTo(HashSet()) { it.path }
+                canDragEntry(t, e.path) && (e.path in visibleSel || rb.isOnDragHandle(e.path, rootPos))
+            },
         )
         .mouseGestures(
             e.path,
             role = Role.Button,
             selected = selected,
-            onClickLabel = openLabel,
+            onClickLabel = "Open ${e.name}",
             onClick = { ctrl, shift, touch ->
                 if (touch) {
-                    if (vm.state.value.active.selection.isNotEmpty()) vm.click(e.path, ctrl = true, shift = false) else vm.open(e)
+                    val st = vm.state.value
+                    val t = st.tabById(tab.id) ?: st.active
+                    if (t.selectedEntries(st.showHidden).isNotEmpty()) vm.click(e.path, ctrl = true, shift = false) else vm.open(e)
                 } else vm.click(e.path, ctrl, shift)
             },
             onDoubleClick = { vm.open(e) },
@@ -649,12 +1218,36 @@ private fun Modifier.entryInteractions(vm: BrowserViewModel, tab: TabState, e: F
                 menu.show(off, fileMenu(vm, vm.state.value, e))
             },
             onMiddle = { if (e.isDir) vm.open(e, newTab = true) },
-            onLongPress = { vm.click(e.path, ctrl = true, shift = false) },
+            onLongPress = { off ->
+                handleFileLongPress(vm, tab.id, e, off, menu, touchLongPressSelectsOnly, haptics)
+            },
         )
 }
 
+private fun handleFileLongPress(
+    vm: BrowserViewModel,
+    tabId: Long,
+    entry: FileEntry,
+    offset: Offset,
+    menu: MenuController,
+    selectOnly: Boolean,
+    haptics: HapticFeedback,
+) {
+    val st = vm.state.value
+    val tab = st.tabById(tabId) ?: st.active
+    val actionable = !entry.isServer && !entry.isShare && !FsPath.isVirtual(entry.path)
+    val toolbarInInputMode = st.addressEditing || tab.query.isNotEmpty()
+    if (selectOnly && actionable && !toolbarInInputMode && entry.path !in tab.selection) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        vm.click(entry.path, ctrl = true, shift = false)
+    } else {
+        vm.setSelectionIfNotSelected(entry.path)
+        menu.show(offset, fileMenu(vm, st, entry))
+    }
+}
+
 @Composable
-private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEntry, rb: RubberBandState, details: Boolean, width: Dp) {
+private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEntry, rb: RubberBandState, details: Boolean, width: Dp, isRovingTarget: Boolean) {
     val cs = MaterialTheme.colorScheme
     val selected = e.path in tab.selection
     val focused = e.path == tab.focused
@@ -663,6 +1256,9 @@ private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
     val drag = LocalDrag.current
     val dropHover = drag.active && drag.hover == e.path
     val cut = s.clipboard?.cut == true && e.path in s.clipboard.paths
+    val tracker = remember(rb, e.path) { RowHandleTracker(rb, e.path) }
+    val sub = e.subtitle ?: if (tab.searchResults != null || (FsPath.isCollection(tab.path) && tab.path != FsPath.RECENTS_ROOT)) FsPath.parent(e.path) else null
+    LaunchedEffect(tracker, sub == null) { if (sub == null) tracker.onSub(null) }
     val bg = when {
         dropHover -> cs.primaryContainer
         selected -> cs.secondaryContainer
@@ -670,42 +1266,75 @@ private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
         else -> Color.Transparent
     }
     val shape = RoundedCornerShape(if (details) 20.dp else 16.dp)
+    val keyboardMode = LocalFocusCoordinator.current.keyboardFocusVisible
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = if (details) 40.dp else 34.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 48.dp)
             .alpha(if (cut) 0.5f else 1f)
             .clip(shape).background(bg)
-            .then(if (focused) Modifier.border(2.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
-            .hoverable(hover).entryInteractions(vm, tab, e, rb)
+            .then(if (focused && keyboardMode) Modifier.border(2.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
+            .hoverable(hover).entryInteractions(vm, tab, e, rb, focusShape = shape, isRovingTarget = isRovingTarget, handleTracker = tracker)
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(e.icon(), null, Modifier.size(22.dp), tint = e.tint())
+        Icon(e.icon(), null, Modifier.size(22.dp).onGloballyPositioned { tracker.onIcon(it.boundsInRoot()) }, tint = e.tint())
         val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
-        val effectiveWidth = width / fontScale
-        val tagsCol = details && showTagsCol(s, effectiveWidth)
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+        val visibleCols = if (details) visibleColumnsForWidth(s, width, fontScale) else emptyList()
+        val tagsColVisible = details && SortKey.Tags in visibleCols
+        Column(Modifier.weight(1f).widthIn(min = MIN_NAME_COLUMN_WIDTH_DP.dp).padding(start = 12.dp, end = COLUMN_END_PAD)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(e.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (selected) cs.onSecondaryContainer else cs.onSurface)
-                MarkBadges(s, e.path, Modifier.padding(start = 8.dp), showTags = !tagsCol)
+                Text(
+                    e.name,
+                    Modifier.weight(1f, fill = false).onGloballyPositioned { tracker.onName(it.boundsInRoot()) },
+                    style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (selected) cs.onSecondaryContainer else cs.onSurface,
+                )
+                if (e.isEncrypted) {
+                    Icon(
+                        Icons.Outlined.Lock,
+                        contentDescription = stringResource(R.string.archive_password_protected),
+                        modifier = Modifier.padding(start = 6.dp).size(14.dp),
+                        tint = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                    )
+                }
+                MarkBadges(s, e.path, Modifier.padding(start = 8.dp), showTags = !tagsColVisible)
             }
-            val sub = localizeSubtitle(e.subtitle) ?: if (tab.searchResults != null || (FsPath.isCollection(tab.path) && tab.path != FsPath.RECENTS_ROOT)) FsPath.parent(e.path) else null
-            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub != null) Text(
+                sub,
+                Modifier.onGloballyPositioned { tracker.onSub(it.boundsInRoot()) },
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
         if (details) {
-            if (tagsCol) Box(Modifier.width((TAGS_W * fontScale).dp)) { MarkBadges(s, e.path, showStar = false) }
-            if (showPermsCol(s, effectiveWidth)) Text(
-                if (e.mode != 0) FileInfo.posixString(e.mode) else "—", Modifier.width((PERMS_W * fontScale).dp),
-                style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = cs.onSurfaceVariant, maxLines = 1,
-            )
-            if (effectiveWidth > 520.dp) Text(formatDate(e.modified), Modifier.width((DATE_W * fontScale).dp), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (effectiveWidth > 760.dp) Text(e.localizedTypeLabel(), Modifier.width((TYPE_W * fontScale).dp), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (e.isDir) "—" else formatSize(e.size), Modifier.width((SIZE_W * fontScale).dp), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, textAlign = TextAlign.End)
+            for (col in visibleCols) {
+                val colW = (s.columnWidth(col) * fontScale).dp
+                val cellMod = Modifier.width(colW).padding(start = COLUMN_DIVIDER_GUTTER, end = COLUMN_END_PAD)
+                when (col) {
+                    SortKey.Modified -> Text(
+                        formatDate(e.modified), cellMod,
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    SortKey.Type -> Text(
+                        e.localizedTypeLabel(), cellMod,
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    SortKey.Size -> Text(
+                        if (e.isDir) "—" else formatSize(e.size), cellMod,
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    SortKey.Tags -> Box(cellMod) { MarkBadges(s, e.path, showStar = false) }
+                    SortKey.Permissions -> Text(
+                        if (e.mode != 0) FileInfo.posixString(e.mode) else "—", cellMod,
+                        style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    SortKey.Name -> Unit
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEntry, rb: RubberBandState) {
+private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEntry, rb: RubberBandState, isRovingTarget: Boolean) {
     val cs = MaterialTheme.colorScheme
     val selected = e.path in tab.selection
     val focused = e.path == tab.focused
@@ -715,6 +1344,7 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
     val dropHover = drag.active && drag.hover == e.path
     val cut = s.clipboard?.cut == true && e.path in s.clipboard.paths
     val shape = RoundedCornerShape(16.dp)
+    val keyboardMode = LocalFocusCoordinator.current.keyboardFocusVisible
     val bg = when {
         dropHover -> cs.primaryContainer
         selected -> cs.secondaryContainer
@@ -723,8 +1353,8 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
     }
     Column(
         Modifier.padding(3.dp).alpha(if (cut) 0.5f else 1f).clip(shape).background(bg)
-            .then(if (focused) Modifier.border(2.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
-            .hoverable(hover).entryInteractions(vm, tab, e, rb).padding(6.dp),
+            .then(if (focused && keyboardMode) Modifier.border(2.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
+            .hoverable(hover).entryInteractions(vm, tab, e, rb, focusShape = shape, isRovingTarget = isRovingTarget).padding(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
@@ -746,7 +1376,7 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
 private fun StatusBar(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
     val tab = s.active
-    val visible = remember(tab.entries, tab.searchResults, s.showHidden) { tab.visible(s.showHidden) }
+    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, s.showHidden) { tab.visible(s.showHidden) }
     val sel = remember(visible, tab.selection) { visible.filter { it.path in tab.selection } }
     val itemCountLabel = icuStringResource(R.string.item_count_plural, visible.size)
     val selectedCountLabel = if (sel.isNotEmpty()) icuStringResource(R.string.selected_count_plural, sel.size) else ""
@@ -760,32 +1390,60 @@ private fun StatusBar(vm: BrowserViewModel, s: AppState) {
         }
         if (tab.searching) append("  •  $searchingLabel")
     }
+    val cancelDesc = stringResource(R.string.tooltip_cancel_operation)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-    val roomForHint = maxWidth > 720.dp && LocalDensity.current.fontScale <= 1.3f
-    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1)
+        val roomForHint = maxWidth > 720.dp && LocalDensity.current.fontScale <= 1.3f
+        val compactOp = maxWidth < 520.dp
         val op = s.ops.firstOrNull()
-        if (op == null && sel.isEmpty() && roomForHint) {
-            Text(
-                stringResource(R.string.status_shortcut_hints),
-                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (op == null && sel.isEmpty() && roomForHint) {
+                    Text(
+                        "Space: Quick Look • F3: Split view • Ctrl+K: Commands • F1: Shortcuts",
+                        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (op != null && !compactOp) {
+                    val f = op.progress.fraction
+                    Text(
+                        buildString {
+                            append(op.progress.title)
+                            if (op.progress.current.isNotEmpty()) append(" ${op.progress.current}")
+                            if (s.ops.size > 1) append("  (+${s.ops.size - 1})")
+                        },
+                        Modifier.widthIn(max = 280.dp).padding(end = 10.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (f != null) LinearProgressIndicator({ f }, Modifier.width(120.dp)) else LinearProgressIndicator(Modifier.width(120.dp))
+                    Text(if (f != null) "  ${(f * 100).toInt()}%" else "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(44.dp))
+                    ActionTooltip(cancelDesc) {
+                        IconButton({ vm.cancelOp(op.id) }, Modifier.size(48.dp).focusRing(CircleShape)) { Icon(Icons.Outlined.Close, cancelDesc, Modifier.size(18.dp)) }
+                    }
+                }
+            }
+            if (op != null && compactOp) {
+                val f = op.progress.fraction
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        buildString {
+                            append(op.progress.title)
+                            if (op.progress.current.isNotEmpty()) append(" ${op.progress.current}")
+                            if (s.ops.size > 1) append("  (+${s.ops.size - 1})")
+                        },
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (f != null) LinearProgressIndicator({ f }, Modifier.width(84.dp)) else LinearProgressIndicator(Modifier.width(84.dp))
+                    if (f != null) Text("${(f * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    ActionTooltip(cancelDesc) {
+                        IconButton({ vm.cancelOp(op.id) }, Modifier.size(48.dp).focusRing(CircleShape)) { Icon(Icons.Outlined.Close, cancelDesc, Modifier.size(18.dp)) }
+                    }
+                }
+            }
         }
-        if (op != null) {
-            val f = op.progress.fraction
-            Text(
-                buildString {
-                    append(op.progress.title)
-                    if (op.progress.current.isNotEmpty()) append(" ${op.progress.current}")
-                    if (s.ops.size > 1) append("  (+${s.ops.size - 1})")
-                },
-                Modifier.widthIn(max = 280.dp).padding(end = 10.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (f != null) LinearProgressIndicator({ f }, Modifier.width(120.dp)) else LinearProgressIndicator(Modifier.width(120.dp))
-            Text(if (f != null) "  ${(f * 100).toInt()}%" else "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(44.dp))
-            IconButton({ vm.cancelOp(op.id) }, Modifier.size(28.dp)) { Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel), Modifier.size(16.dp)) }
-        }
-    }
     }
 }
 
@@ -803,19 +1461,34 @@ private fun MillerColumns(vm: BrowserViewModel, s: AppState, tab: TabState, entr
     val chain = remember(tab.path, s.roots) { FsPath.breadcrumbs(tab.path, s.rootLabels).map { it.second }.takeLast(8) }
     val cache = remember(tab.id) { HashMap<String, List<FileEntry>>() }
     val scroll = rememberScrollState()
-    val preview = tab.selectedEntries(s.showHidden).singleOrNull()?.takeIf { !it.isDir }
-    LaunchedEffect(tab.path, preview?.path) { withFrameNanos { }; scroll.animateScrollTo(scroll.maxValue) }
+    val rb = remember(tab.id) { RubberBandState() }
+    val candidatePreview = tab.selectedEntries(s.showHidden).singleOrNull()?.takeIf { !it.isDir }
+    var stablePreview by remember(tab.id, tab.path) { mutableStateOf(candidatePreview) }
+    if (!rb.active) {
+        stablePreview = candidatePreview
+    }
+    val preview = if (rb.active) stablePreview else candidatePreview
+    LaunchedEffect(tab.path, preview?.path) {
+        if (rb.active) {
+            snapshotFlow { rb.active }.first { !it }
+        }
+        withFrameNanos { }
+        scroll.animateScrollTo(scroll.maxValue)
+    }
     LaunchedEffect(active) { if (active) vm.setGridColumns(1, 12) }
-    Row(Modifier.fillMaxSize().horizontalScroll(scroll)) {
-        chain.dropLast(1).forEachIndexed { i, dir ->
-            AncestorColumn(vm, s, tab, dir, chain[i + 1], cache)
-            VerticalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+    Box(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().horizontalScroll(scroll)) {
+            chain.dropLast(1).forEachIndexed { i, dir ->
+                AncestorColumn(vm, s, tab, dir, chain[i + 1], cache)
+                VerticalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+            }
+            CurrentColumn(vm, s, tab, entries, rb)
+            if (preview != null) {
+                VerticalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                MillerPreview(vm, preview)
+            }
         }
-        CurrentColumn(vm, s, tab, entries)
-        if (preview != null) {
-            VerticalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-            MillerPreview(vm, preview)
-        }
+        HorizontalScrollbar(scroll, Modifier.align(Alignment.BottomCenter), tag = "miller_h")
     }
 }
 
@@ -830,102 +1503,194 @@ private fun AncestorColumn(vm: BrowserViewModel, s: AppState, tab: TabState, dir
         val info = state.layoutInfo.visibleItemsInfo
         if (i >= 0 && (info.isEmpty() || i < info.first().index || i > info.last().index)) state.scrollToItem((i - 3).coerceAtLeast(0))
     }
-    LazyColumn(Modifier.width(MILLER_W).fillMaxHeight(), state, contentPadding = PaddingValues(vertical = 4.dp)) {
-        items(visible, key = { it.path }) { e ->
-            MillerRow(
-                s, e, highlighted = e.path == next, selected = false, focused = false,
-                Modifier.dropTarget(if (e.isDir && !e.isServer) e.path else null).mouseGestures(
-                    e.path,
-                    onClick = { _, _, _ -> vm.columnClick(e) },
-                    onDoubleClick = { if (!e.isDir) vm.open(e) },
-                    onSecondary = { off -> if (e.isDir) menu.show(off, sidebarMenu(vm, vm.state.value, e.path, e.path in vm.state.value.pins)) },
-                    onMiddle = { if (e.isDir) vm.open(e, newTab = true) },
-                ),
-            )
+    Box(Modifier.width(MILLER_W).fillMaxHeight()) {
+        LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(vertical = 4.dp)) {
+            items(visible, key = { it.path }) { e ->
+                MillerRow(
+                    s, e, highlighted = e.path == next, selected = false, focused = false,
+                    Modifier
+                        .keyboardFocusableItem(
+                            shape = RoundedCornerShape(10.dp),
+                            canFocus = e.path == next,
+                            allowSpacebar = false,
+                            onActivate = { _, _ -> vm.columnClick(e) },
+                            onContextMenu = { off -> if (e.isDir) menu.show(off, sidebarMenu(vm, vm.state.value, e.path, e.path in vm.state.value.pins)) },
+                        )
+                        .dropTarget(if (e.isDir && !e.isServer) e.path else null)
+                        .mouseGestures(
+                            e.path,
+                            role = Role.Button,
+                            onClickLabel = "Open ${e.name}",
+                            onClick = { _, _, _ -> vm.columnClick(e) },
+                            onDoubleClick = { if (!e.isDir) vm.open(e) },
+                            onSecondary = { off -> if (e.isDir) menu.show(off, sidebarMenu(vm, vm.state.value, e.path, e.path in vm.state.value.pins)) },
+                            onLongPress = { off -> if (e.isDir) menu.show(off, sidebarMenu(vm, vm.state.value, e.path, e.path in vm.state.value.pins)) },
+                            onMiddle = { if (e.isDir) vm.open(e, newTab = true) },
+                        ),
+                )
+            }
         }
+        LazyListScrollbar(state, Modifier.align(Alignment.CenterEnd))
     }
 }
 
 @Composable
-private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entries: List<FileEntry>) {
+private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entries: List<FileEntry>, rb: RubberBandState) {
     val menu = LocalMenu.current
-    val density = LocalDensity.current
+    val focusCoord = LocalFocusCoordinator.current
+    val touchLongPressSelectsOnly = LocalTouchLongPressSelectsOnly.current
+    val haptics = LocalHapticFeedback.current
     val cs = MaterialTheme.colorScheme
-    val rb = remember(tab.id) { RubberBandState() }
+    val active = s.active.id == tab.id
     val state = rememberLazyListState()
-    var origin by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
-    LaunchedEffect(tab.path) { state.scrollToItem(0) }
+    val visiblePaths = remember(entries) { entries.mapTo(HashSet(entries.size)) { it.path } }
+    val rovingPath = remember(entries, tab.focused) {
+        tab.focused?.takeIf { f -> entries.any { it.path == f } } ?: entries.firstOrNull()?.path
+    }
+    LaunchedEffect(tab.id, tab.path) {
+        rb.clear()
+        state.scrollToItem(0)
+    }
+    LaunchedEffect(active, tab.id, tab.path, rovingPath) {
+        if (active && rovingPath != null && !focusCoord.nonListZoneFocused && s.dialog == null && !s.addressEditing && !s.paletteOpen && !s.textFocus) {
+            withFrameNanos { }
+            focusCoord.focusFileList()
+        }
+    }
     LaunchedEffect(tab.focused) {
         val idx = entries.indexOfFirst { it.path == tab.focused }
         val info = state.layoutInfo.visibleItemsInfo
         if (idx >= 0 && info.isNotEmpty() && (idx <= info.first().index || idx >= info.last().index)) state.animateScrollToItem((idx - 3).coerceAtLeast(0))
     }
-    Box(
-        Modifier.width(MILLER_W + 20.dp).fillMaxHeight()
-            .onGloballyPositioned { origin = it.positionInRoot() }
-            .rubberBand(
-                rb,
-                onSelect = { set, additive -> vm.setSelection(if (additive) tab.selection + set else set) },
-                onEmptyClick = { vm.clearSelection() },
-                onSecondary = { vm.clearSelection(); menu.show(it, backgroundMenu(vm, vm.state.value)) },
+    Box(Modifier.width(MILLER_W + 20.dp).fillMaxHeight()) {
+        Box(
+            Modifier.fillMaxSize().rubberBand(
+                state = rb,
+                currentSelection = { vm.state.value.tabById(tab.id)?.selection.orEmpty() },
+                validPaths = { visiblePaths },
+                canDragPath = { p -> canDragEntry(vm.state.value.tabById(tab.id) ?: tab, p) },
+                scrollBy = { delta -> state.scrollBy(delta) },
+                canScrollUp = { state.canScrollBackward },
+                canScrollDown = { state.canScrollForward },
+                onSelect = { set -> vm.setSelection(set, tab.id) },
+                onEmptyClick = { vm.clearSelection(tab.id) },
+                onSecondary = { vm.clearSelection(tab.id); menu.show(it, backgroundMenu(vm, vm.state.value)) },
+                onDragEnd = { vm.syncFocusToSelection(tab.id, interiorVisibleListPaths(state)) },
             ),
-    ) {
-        when {
-            tab.loading && tab.entries.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp))
-            entries.isEmpty() -> Text(stringResource(R.string.miller_empty_folder), Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-            else -> LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(vertical = 4.dp)) {
-                items(entries, key = { it.path }) { e ->
-                    val selected = e.path in tab.selection
-                    DisposableEffect(e.path) { onDispose { rb.itemBounds.remove(e.path) } }
-                    MillerRow(
-                        s, e, highlighted = false, selected = selected, focused = e.path == tab.focused,
-                        Modifier.onGloballyPositioned { rb.itemBounds[e.path] = it.boundsInRoot() }
-                            .dropTarget(if (e.isDir && !selected && !e.isServer) e.path else null)
-                            .dragSource(
-                                e.path,
-                                paths = { vm.state.value.active.let { t -> if (e.path in t.selection) t.selection.toList() else listOf(e.path) }.filter { !FsPath.isVirtual(it) && vm.state.value.active.path != FsPath.SMB_ROOT } },
-                                onStart = { vm.setSelectionIfNotSelected(e.path) },
-                            )
-                            .mouseGestures(
-                                e.path,
-                                onClick = { ctrl, shift, touch ->
-                                    when {
-                                        touch && vm.state.value.active.selection.isNotEmpty() -> vm.click(e.path, ctrl = true, shift = false)
-                                        e.isDir && !ctrl && !shift -> vm.navigate(e.path)
-                                        touch -> vm.open(e)
-                                        else -> vm.click(e.path, ctrl, shift)
+        ) {
+            when {
+                tab.loading && tab.entries.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp))
+                entries.isEmpty() -> Text("Empty folder", Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                else -> {
+                    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(vertical = 4.dp)) {
+                        items(entries, key = { it.path }) { e ->
+                            val selected = e.path in tab.selection
+                            val isRoving = active && e.path == rovingPath
+                            val millerFocusRequester = remember { FocusRequester() }
+                            val tracker = remember(rb, e.path) { RowHandleTracker(rb, e.path) }
+                            DisposableEffect(rb, e.path) {
+                                onDispose {
+                                    rb.itemBounds.remove(e.path)
+                                    rb.dragHandleBounds.remove(e.path)
+                                }
+                            }
+                            DisposableEffect(isRoving, millerFocusRequester) {
+                                if (isRoving) focusCoord.activeFileListRequester = millerFocusRequester
+                                onDispose {
+                                    if (focusCoord.activeFileListRequester === millerFocusRequester) {
+                                        focusCoord.activeFileListRequester = null
                                     }
-                                },
-                                onDoubleClick = { if (!e.isDir) vm.open(e) },
-                                onSecondary = { off -> vm.setSelectionIfNotSelected(e.path); menu.show(off, fileMenu(vm, vm.state.value, e)) },
-                                onMiddle = { if (e.isDir) vm.open(e, newTab = true) },
-                                onLongPress = { vm.click(e.path, ctrl = true, shift = false) },
-                            ),
-                    )
+                                }
+                            }
+                            LaunchedEffect(isRoving) {
+                                val st = vm.state.value
+                                if (isRoving && !focusCoord.nonListZoneFocused && st.dialog == null && !st.addressEditing && !st.paletteOpen && !st.textFocus) {
+                                    runCatching { millerFocusRequester.requestFocus() }
+                                }
+                            }
+                            MillerRow(
+                                s, e, highlighted = false, selected = selected, focused = e.path == tab.focused,
+                                Modifier.onGloballyPositioned {
+                                    val bounds = rb.recordItemCoordinates(e.path, it)
+                                    tracker.onRow(bounds)
+                                }
+                                    .keyboardFocusableItem(
+                                        shape = RoundedCornerShape(10.dp),
+                                        canFocus = isRoving,
+                                        allowSpacebar = false,
+                                        focusRequester = if (isRoving) millerFocusRequester else null,
+                                        onActivate = { _, _ -> vm.open(e) },
+                                        onContextMenu = { off -> vm.setSelectionIfNotSelected(e.path); menu.show(off, fileMenu(vm, vm.state.value, e)) },
+                                    )
+                                    .dropTarget(if (e.isDir && !selected && !e.isServer) e.path else null)
+                                    .dragSource(
+                                        e.path,
+                                        paths = {
+                                            val st = vm.state.value
+                                            val t = st.tabById(tab.id) ?: st.active
+                                            val visibleSel = t.selectedEntries(st.showHidden).map { it.path }
+                                            (if (e.path in visibleSel) visibleSel else listOf(e.path)).filter { canDragEntry(t, it) }
+                                        },
+                                        onStart = { vm.setSelectionIfNotSelected(e.path) },
+                                        canDrag = { rootPos ->
+                                            val st = vm.state.value
+                                            val t = st.tabById(tab.id) ?: st.active
+                                            val visibleSel = t.selectedEntries(st.showHidden).mapTo(HashSet()) { it.path }
+                                            canDragEntry(t, e.path) && (e.path in visibleSel || rb.isOnDragHandle(e.path, rootPos))
+                                        },
+                                    )
+                                    .mouseGestures(
+                                        e.path,
+                                        role = Role.Button,
+                                        selected = selected,
+                                        onClickLabel = "Open ${e.name}",
+                                        onClick = { ctrl, shift, touch ->
+                                            val st = vm.state.value
+                                            val t = st.tabById(tab.id) ?: st.active
+                                            when {
+                                                touch && t.selectedEntries(st.showHidden).isNotEmpty() -> vm.click(e.path, ctrl = true, shift = false)
+                                                e.isDir && !ctrl && !shift -> vm.navigate(e.path)
+                                                touch -> vm.open(e)
+                                                else -> vm.click(e.path, ctrl, shift)
+                                            }
+                                        },
+                                        onDoubleClick = { if (!e.isDir) vm.open(e) },
+                                        onSecondary = { off -> vm.setSelectionIfNotSelected(e.path); menu.show(off, fileMenu(vm, vm.state.value, e)) },
+                                        onMiddle = { if (e.isDir) vm.open(e, newTab = true) },
+                                        onLongPress = { off -> handleFileLongPress(vm, tab.id, e, off, menu, touchLongPressSelectsOnly, haptics) },
+                                    ),
+                                handleTracker = tracker,
+                            )
+                        }
+                        item("filler") { Box(Modifier.fillParentMaxHeightCompat().fillMaxWidth()) }
+                    }
+                    MarqueeOverlay(rb)
                 }
-                item("filler") { Box(Modifier.fillParentMaxHeightCompat().fillMaxWidth()) }
             }
         }
-        val r = rb.rect
-        if (r != null) {
-            val tl = r.topLeft - origin
-            Box(
-                Modifier.offset { androidx.compose.ui.unit.IntOffset(tl.x.toInt(), tl.y.toInt()) }
-                    .size(with(density) { r.width.toDp() }, with(density) { r.height.toDp() })
-                    .background(cs.primary.copy(alpha = 0.14f)).border(1.dp, cs.primary.copy(alpha = 0.6f)),
-            )
+        if (entries.isNotEmpty()) {
+            LazyListScrollbar(state, Modifier.align(Alignment.CenterEnd))
         }
     }
 }
 
 @Composable
-private fun MillerRow(s: AppState, e: FileEntry, highlighted: Boolean, selected: Boolean, focused: Boolean, modifier: Modifier) {
+private fun MillerRow(
+    s: AppState,
+    e: FileEntry,
+    highlighted: Boolean,
+    selected: Boolean,
+    focused: Boolean,
+    modifier: Modifier,
+    handleTracker: RowHandleTracker? = null,
+) {
     val cs = MaterialTheme.colorScheme
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val drag = LocalDrag.current
     val cut = s.clipboard?.cut == true && e.path in s.clipboard.paths
     val shape = RoundedCornerShape(10.dp)
+    val keyboardMode = LocalFocusCoordinator.current.keyboardFocusVisible
     val bg = when {
         drag.active && drag.hover == e.path -> cs.primaryContainer
         selected -> cs.secondaryContainer
@@ -934,17 +1699,28 @@ private fun MillerRow(s: AppState, e: FileEntry, highlighted: Boolean, selected:
         else -> Color.Transparent
     }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 32.dp).alpha(if (cut) 0.5f else 1f)
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).heightIn(min = 48.dp).alpha(if (cut) 0.5f else 1f)
             .clip(shape).background(bg)
-            .then(if (focused) Modifier.border(2.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
+            .then(if (focused && keyboardMode) Modifier.border(2.dp, cs.primary.copy(alpha = 0.7f), shape) else Modifier)
             .hoverable(hover).then(modifier).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(e.icon(), null, Modifier.size(18.dp), tint = e.tint())
-        Text(
-            e.name, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, color = if (selected) cs.onSecondaryContainer else cs.onSurface,
+        Icon(
+            e.icon(),
+            null,
+            Modifier.size(18.dp).then(
+                if (handleTracker != null) Modifier.onGloballyPositioned { handleTracker.onIcon(it.boundsInRoot()) } else Modifier,
+            ),
+            tint = e.tint(),
         )
+        Box(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(
+                e.name,
+                if (handleTracker != null) Modifier.onGloballyPositioned { handleTracker.onName(it.boundsInRoot()) } else Modifier,
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, color = if (selected) cs.onSecondaryContainer else cs.onSurface,
+            )
+        }
         MarkBadges(s, e.path, Modifier.padding(horizontal = 4.dp), dot = 7.dp)
         if (e.isDir) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = cs.onSurfaceVariant)
     }
@@ -963,6 +1739,6 @@ private fun MillerPreview(vm: BrowserViewModel, e: FileEntry) {
         }
         Text(e.name, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
         Text("${e.localizedTypeLabel()} • ${formatSize(e.size)}", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-        Text(stringResource(R.string.miller_modified_date, formatDate(e.modified)), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("Modified ${formatDate(e.modified)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
 }
