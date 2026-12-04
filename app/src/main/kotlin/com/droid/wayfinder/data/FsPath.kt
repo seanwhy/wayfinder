@@ -38,6 +38,7 @@ object FsPath {
     fun isDoc(p: String) = p.startsWith(RemoteUri.DOC_SCHEME + "://")
     fun isGdrive(p: String) = p.startsWith("gdrive://")
     fun isOneDrive(p: String) = p.startsWith(RemoteUri.ONEDRIVE_SCHEME + "://")
+    fun isDropbox(p: String) = p.startsWith(RemoteUri.DROPBOX_SCHEME + "://")
     fun isLocal(p: String) = p.startsWith("/")
     fun isVirtual(p: String) = p == SMB_ROOT || p == TRASH_ROOT || isCollection(p) || p == PHONE_ROOT
     /** Virtual listings gathered from many folders (Recents, Starred, color tags). */
@@ -127,6 +128,11 @@ object FsPath {
             }
             isOneDrive(n) -> {
                 val scheme = RemoteUri.ONEDRIVE_SCHEME + "://"
+                val rest = n.removePrefix(scheme)
+                if (!rest.contains('/')) null else scheme + rest.substringBeforeLast('/')
+            }
+            isDropbox(n) -> {
+                val scheme = RemoteUri.DROPBOX_SCHEME + "://"
                 val rest = n.removePrefix(scheme)
                 if (!rest.contains('/')) null else scheme + rest.substringBeforeLast('/')
             }
@@ -250,6 +256,16 @@ object FsPath {
             }
             return out
         }
+        if (isDropbox(n)) {
+            val root = RemoteUri.rootOf(n) ?: return listOf("Dropbox" to n)
+            val out = mutableListOf((rootLabels[root] ?: name(root)) to root)
+            var cur = root
+            n.removePrefix(root).split('/').filter { it.isNotEmpty() }.forEach { seg ->
+                cur = "$cur/$seg"
+                out += seg to cur
+            }
+            return out
+        }
         val netLabel = rootLabels[SMB_ROOT] ?: "Network"
         if (isRemote(n)) {
             // Saved servers / mounts with an alias start their crumbs at the labelled root.
@@ -271,6 +287,22 @@ object FsPath {
                 out += sp.share to cur
                 sp.rel.split('/').filter { it.isNotEmpty() }.forEach { seg ->
                     cur = "$cur/$seg"; out += seg to cur
+                }
+            }
+            return out
+        }
+        // Hide internal `.Wayfinder-Trash/<slot>` segments so Miller columns, pane headers, and Location rows stay rooted at Trash.
+        val allSegments = n.split('/').filter { it.isNotEmpty() }
+        val trashIdx = allSegments.indexOf(".Wayfinder-Trash")
+        if (trashIdx >= 0 && allSegments.none { it == ".." }) {
+            val trashLabel = rootLabels[TRASH_ROOT] ?: "Trash"
+            val out = mutableListOf(trashLabel to TRASH_ROOT)
+            if (allSegments.size >= trashIdx + 3) {
+                var cur = "/" + allSegments.take(trashIdx + 3).joinToString("/")
+                out += crumbLabel(allSegments[trashIdx + 2]) to cur
+                for (seg in allSegments.drop(trashIdx + 3)) {
+                    cur = "$cur/$seg"
+                    out += crumbLabel(seg) to cur
                 }
             }
             return out

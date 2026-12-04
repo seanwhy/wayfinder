@@ -146,17 +146,25 @@ class QuickLookAndMenusCoverageTest {
 
         // 8. Unplayable audio file shows fallback text
         preview("ql/track.mp3")
+        rule.waitUntil(10_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            rule.onAllNodesWithText("Can't play this audio file.").fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNodeWithText("Can't play this audio file.").assertIsDisplayed()
 
         // 9. Image and Video previews + Next/Previous/Close header buttons
         preview("ql/photo.png")
-        rule.onNodeWithContentDescription("Next (→)").performClick()
+        rule.onNodeWithContentDescription("Next").performClick()
         idle()
-        rule.onNodeWithContentDescription("Previous (←)").performClick()
+        rule.onNodeWithContentDescription("Previous").performClick()
         idle()
 
         preview("ql/clip.mp4")
-        rule.onNodeWithContentDescription("Play").performClick()
+        rule.waitUntil(10_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            rule.onAllNodesWithText("Can't play this video file.").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Open in external app").performClick()
         idle()
         assertNull(hh.s.quickLook)
     }
@@ -279,11 +287,11 @@ class QuickLookAndMenusCoverageTest {
         idle()
         assertEquals(1, hh.s.tabs.size)
 
-        // driveAccountMenu: unmounted vs mounted
+        // driveAccountMenu: unmounted vs mounted (plus Hide Google Drive in sidebar & Customize sidebar…)
         val unmountedAcc = DriveAccount("alice@gmail.com", "Alice", isMounted = false, mountPath = null)
         val unmountedDriveItems = driveAccountMenu(hh.vm, unmountedAcc, null).filterIsInstance<MenuEntry.Item>()
         assertEquals(
-            listOf("Browse My Drive (REST API)", "Mount folder via picker (SAF)…"),
+            listOf("Browse My Drive (REST API)", "Mount folder via picker (SAF)…", "Hide Google Drive in sidebar", "Customize sidebar…"),
             unmountedDriveItems.map { it.label },
         )
         unmountedDriveItems.single { it.label == "Mount folder via picker (SAF)…" }.action()
@@ -293,22 +301,22 @@ class QuickLookAndMenusCoverageTest {
         val mountedAcc = DriveAccount("alice@gmail.com", "Alice", isMounted = true, mountPath = "saf://m1")
         val mountedDriveItems = driveAccountMenu(hh.vm, mountedAcc, safMount).filterIsInstance<MenuEntry.Item>()
         assertEquals(
-            listOf("Open", "Open in new tab", "Open in new window", "Unmount", "Forget"),
+            listOf("Open", "Open in new tab", "Open in new window", "Unmount", "Forget", "Hide Google Drive in sidebar", "Customize sidebar…"),
             mountedDriveItems.map { it.label },
         )
         mountedDriveItems.single { it.label == "Unmount" }.action()
         mountedDriveItems.single { it.label == "Forget" }.action()
 
-        // phoneMenu: mounted vs unmounted actions
+        // phoneMenu: mounted vs unmounted actions (plus Hide Phone in sidebar & Customize sidebar…)
         val phone = PairedPhone(name = "Pixel 9 Pro", subtitle = "Internal Storage", path = dirFile.path, isConnected = true, isMounted = true)
         val phoneItems = phoneMenu(hh.vm, phone, safMount).filterIsInstance<MenuEntry.Item>()
-        assertEquals(7, phoneItems.size)
+        assertEquals(9, phoneItems.size)
         phoneItems.single { it.label == "Open" }.action()
         phoneItems.single { it.label == "Quick Share folder" }.action()
         phoneItems.single { it.label == "Phone Hub settings" }.action()
         val unmountedPhone = PairedPhone(name = "Pixel 9 Pro", subtitle = "Tap to connect", path = FsPath.PHONE_ROOT, isConnected = true, isMounted = false)
         val unmountedPhoneItems = phoneMenu(hh.vm, unmountedPhone).filterIsInstance<MenuEntry.Item>()
-        assertEquals(4, unmountedPhoneItems.size)
+        assertEquals(6, unmountedPhoneItems.size)
         idle()
 
         // backgroundMenu for collection, Trash root, and SMB root

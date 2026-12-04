@@ -15,19 +15,47 @@ android {
     minSdk = 30
     targetSdk = 36
     // Bump every release. Google Play already has 13 (the Play build of v2.1), so releases continue monotonically.
-    versionCode = 16
-    versionName = "2.3"
+    versionCode = 21
+    versionName = "3.1"
     // Pure Kotlin/JVM app: no native libs, so the single APK runs on x86_64 and arm64-v8a.
   }
 
   signingConfigs {
-    val ksFile = file(System.getenv("ANDROID_RELEASE_KEYSTORE_PATH") ?: "release.keystore")
-    if (ksFile.exists()) {
+    // Upstream CI (config-cache safe). All four WAYFINDER_* vars must be set and the file must exist.
+    val wayfinderPath = providers.environmentVariable("WAYFINDER_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+    val wayfinderPassword = providers.environmentVariable("WAYFINDER_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    val wayfinderAlias = providers.environmentVariable("WAYFINDER_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+    val wayfinderKeyPass = providers.environmentVariable("WAYFINDER_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    val wayfinderFile = wayfinderPath?.let(::file)?.takeIf { it.isFile }
+
+    // Fork-local release signing: ANDROID_RELEASE_* overrides, otherwise release.keystore with the
+    // historical local defaults. Used only when the upstream WAYFINDER_* set is incomplete.
+    val localPath = providers.environmentVariable("ANDROID_RELEASE_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+      ?: "release.keystore"
+    val localFile = file(localPath).takeIf { it.isFile }
+    val localPassword = providers.environmentVariable("ANDROID_RELEASE_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+      ?: "android"
+    val localAlias = providers.environmentVariable("ANDROID_RELEASE_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+      ?: "release"
+    val localKeyPass = providers.environmentVariable("ANDROID_RELEASE_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+      ?: "android"
+
+    if (wayfinderFile != null && wayfinderPassword != null && wayfinderAlias != null && wayfinderKeyPass != null) {
       create("release") {
-        storeFile = ksFile
-        storePassword = System.getenv("ANDROID_RELEASE_KEYSTORE_PASSWORD") ?: "android"
-        keyAlias = System.getenv("ANDROID_RELEASE_KEY_ALIAS") ?: "release"
-        keyPassword = System.getenv("ANDROID_RELEASE_KEY_PASSWORD") ?: "android"
+        storeFile = wayfinderFile
+        storePassword = wayfinderPassword
+        keyAlias = wayfinderAlias
+        keyPassword = wayfinderKeyPass
+        enableV1Signing = true
+        enableV2Signing = true
+        enableV3Signing = true
+      }
+    } else if (localFile != null) {
+      create("release") {
+        storeFile = localFile
+        storePassword = localPassword
+        keyAlias = localAlias
+        keyPassword = localKeyPass
         enableV1Signing = true
         enableV2Signing = true
         enableV3Signing = true
@@ -40,9 +68,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfigs.findByName("release")?.let {
-        signingConfig = it
-      }
+      signingConfigs.findByName("release")?.let { signingConfig = it }
     }
   }
   compileOptions {
@@ -55,7 +81,21 @@ android {
     buildConfig = false
     shaders = false
   }
-  testOptions { unitTests.isReturnDefaultValues = true; unitTests.isIncludeAndroidResources = true }
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+    unitTests.isIncludeAndroidResources = true
+    val roboRepoUrl = providers.systemProperty("robolectric.dependency.repo.url")
+      .orElse("https://maven-central.storage-download.googleapis.com/maven2/")
+    val roboRepoId = providers.systemProperty("robolectric.dependency.repo.id")
+      .orElse("mavenCentralGcsMirror")
+    unitTests.all { testTask ->
+      testTask.maxHeapSize = "1536m"
+      // Point Robolectric's runtime android-all SDK fetcher at the GCS Maven Central mirror
+      // instead of repo1.maven.org so CI runners avoid shared-IP HTTP 429 rate limits.
+      testTask.systemProperty("robolectric.dependency.repo.url", roboRepoUrl.get())
+      testTask.systemProperty("robolectric.dependency.repo.id", roboRepoId.get())
+    }
+  }
   bundle {
     language {
       // Keep all packaged locale resources inside the base AAB so Android 13+ per-app language switching works offline.
@@ -93,6 +133,10 @@ dependencies {
 
   implementation("io.coil-kt.coil3:coil-compose:3.3.0")
   implementation("io.coil-kt.coil3:coil-video:3.3.0")
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.inspector)
+  implementation(libs.androidx.media3.ui.compose)
+  implementation(libs.androidx.exifinterface)
 
   implementation("com.hierynomus:smbj:0.14.0")
   implementation("com.rapid7.client:dcerpc:0.12.0")

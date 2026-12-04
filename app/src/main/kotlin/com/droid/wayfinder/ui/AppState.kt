@@ -3,14 +3,20 @@
 
 package com.droid.wayfinder.ui
 
+import com.droid.wayfinder.data.ApkInfo
 import com.droid.wayfinder.data.Checksums
 import com.droid.wayfinder.data.ConnectConfig
+import com.droid.wayfinder.data.DirectoryIndex
 import com.droid.wayfinder.data.PickerRequest
 import com.droid.wayfinder.data.SavedServer
 import com.droid.wayfinder.data.Conflict
+import com.droid.wayfinder.data.DropboxAccount
+import com.droid.wayfinder.data.DropboxCodeSession
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsSpace
+import com.droid.wayfinder.data.ImageInfo
 import com.droid.wayfinder.data.Marks
+import com.droid.wayfinder.data.MediaInfo
 import com.droid.wayfinder.data.OneDriveAccount
 import com.droid.wayfinder.data.OneDriveDeviceCodeSession
 import com.droid.wayfinder.data.PosixInfo
@@ -46,19 +52,33 @@ sealed interface Dialog {
     data class Delete(val paths: List<String>) : Dialog
     /**
      * [posix]/[space] are filled for local items; [checksums] (SHA-256 + CRC32) for a single regular file,
-     * with [hashProgress] shown while they are being computed.
+     * with [hashProgress] shown while they are being computed; [mediaInfo] for a single audio/video file;
+     * [imageInfo] for a single raster/RAW image file; [apkInfo] for a single Android `.apk` package.
      */
     data class Properties(
         val entries: List<FileEntry>, val bytes: Long? = null, val items: Int? = null,
         val posix: PosixInfo? = null, val space: FsSpace? = null,
         val checksums: Checksums? = null, val hashProgress: String? = null,
+        val mediaInfo: MediaInfo? = null, val mediaLoading: Boolean = false, val mediaError: String? = null,
+        val imageInfo: ImageInfo? = null, val imageLoading: Boolean = false, val imageError: String? = null,
+        val apkInfo: ApkInfo? = null, val apkLoading: Boolean = false, val apkError: String? = null,
     ) : Dialog
     data class ConflictPrompt(val sources: List<String>, val dest: String, val move: Boolean, val names: List<String>) : Dialog
     data class Compress(val sources: List<String>, val suggested: String) : Dialog
+    /** Password prompt shown only when extracting, opening, or copying out of a password-protected ZIP. */
+    data class ZipPassword(
+        val archivePath: String,
+        val archiveName: String,
+        val error: String? = null,
+        val verifying: Boolean = false,
+        val targetInnerPath: String? = null,
+    ) : Dialog
     /** "Connect to Server" (Ctrl+Shift+K); [initial] pre-fills the form (e.g. when reconnecting a saved server). */
     data class Connect(val initial: ConnectConfig? = null) : Dialog
     /** "Connect Microsoft OneDrive"; [reauthAccountId] pre-selects an existing account when re-signing in. */
     data class ConnectOneDrive(val reauthAccountId: String? = null) : Dialog
+    /** "Connect Dropbox"; [reauthAccountId] pre-selects an existing account when re-signing in. */
+    data class ConnectDropbox(val reauthAccountId: String? = null) : Dialog
     data class SmbAuth(val host: String, val user: String = "", val domain: String = "") : Dialog
     data object Shortcuts : Dialog
     /** Pre-flight guidance dialog shown before launching the system document tree picker. */
@@ -69,21 +89,41 @@ sealed interface Dialog {
     data object About : Dialog
     /** First-install / on-demand guide for setting or resetting Wayfinder as the default file handler. */
     data object DefaultHandler : Dialog
+    /** Unified Settings modal/sheet (`Ctrl+,`), opening at [initialSection]. */
+    data class Settings(
+        val initialSection: com.droid.wayfinder.data.SettingsSection = com.droid.wayfinder.data.SettingsSection.Integrations,
+    ) : Dialog
 }
 
 sealed interface UiEvent {
     /**
      * [chooser] = always show the "Open with" app chooser.
-     * [uri] = optional pre-resolved [android.provider.DocumentsContract] URI when opening a granted `saf://` or `doc://` document in place.
+     * [uri] = optional pre-resolved [android.provider.MediaStore] or [android.provider.DocumentsContract] URI.
      */
     data class OpenFile(val path: String, val chooser: Boolean = false, val uri: android.net.Uri? = null) : UiEvent
-    data class Share(val paths: List<String>) : UiEvent
-    data class Toast(val message: String, val undo: Boolean = false) : UiEvent
+    data class Share(val paths: List<String>, val uris: Map<String, android.net.Uri> = emptyMap()) : UiEvent
+    data class Toast(
+        val message: String,
+        val undo: Boolean = false,
+        val key: String? = null,
+        val durationMs: Long? = null,
+    ) : UiEvent
     /** [what] names the copied value in the confirmation ("Path copied", "SHA-256 copied"). */
     data class CopyText(val text: String, val what: String = "Path") : UiEvent
     data object Finish : UiEvent
-    /** Open an independent window, optionally at [path]. */
-    data class NewWindow(val path: String?) : UiEvent
+    /** Open an independent window, optionally at [path] and/or on [targetDisplayId]. */
+    data class NewWindow(val path: String?, val targetDisplayId: Int? = null) : UiEvent
+    /** Spawn a new window adopting a torn/moved tab stored in [com.droid.wayfinder.data.TabTransferRegistry]. */
+    data class LaunchTransferredTabWindow(
+        val sessionId: String,
+        val launchSecret: String,
+        val promoteToPrimary: Boolean = false,
+        val targetDisplayId: Int? = null,
+        val dropX: Int? = null,
+        val dropY: Int? = null,
+        val onLaunched: (() -> Unit)? = null,
+        val onLaunchFailed: (() -> Unit)? = null,
+    ) : UiEvent
     /** Open an HTTPS URL in the system browser (e.g. Microsoft OAuth sign-in or OneDrive Web). */
     data class OpenExternalUrl(val url: String) : UiEvent
     /** Launch ACTION_OPEN_DOCUMENT_TREE to mount a cloud / SAF location. */
@@ -148,8 +188,13 @@ data class AppState(
     val zoom: Float = 1f,
     val theme: ThemeMode = ThemeMode.System,
     /** Optional Details-view columns. */
+    val modifiedColumn: Boolean = true,
+    val typeColumn: Boolean = true,
+    val sizeColumn: Boolean = true,
     val tagsColumn: Boolean = false,
     val permsColumn: Boolean = false,
+    val columnOrder: List<com.droid.wayfinder.data.SortKey> = com.droid.wayfinder.data.DEFAULT_METADATA_COLUMNS,
+    val columnWidths: Map<com.droid.wayfinder.data.SortKey, Float> = com.droid.wayfinder.data.DEFAULT_COLUMN_WIDTHS,
     /** Whether Wayfinder's bottom item-count bar is visible inside the file pane. */
     val statusBarVisible: Boolean = true,
     /** True when the Android system status bar is hidden by user preference. */
@@ -186,6 +231,16 @@ data class AppState(
     val oneDriveAuthError: String? = null,
     /** Active OAuth 2.0 Device Code session being polled in the ConnectOneDrive dialog, if any. */
     val oneDriveDeviceSession: OneDriveDeviceCodeSession? = null,
+    /** Connected Dropbox Personal / Business accounts. */
+    val dropboxAccounts: List<DropboxAccount> = emptyList(),
+    /** Saved default Dropbox App Key for OAuth 2.0 + PKCE. */
+    val dropboxDefaultAppKey: String = "",
+    /** True while an interactive Dropbox Browser PKCE or Code Paste sign-in flow is awaiting completion. */
+    val dropboxSigningIn: Boolean = false,
+    /** Non-null inline error message for the active ConnectDropbox dialog. */
+    val dropboxAuthError: String? = null,
+    /** Active no-redirect PKCE code-paste session in the ConnectDropbox dialog, if any. */
+    val dropboxCodeSession: DropboxCodeSession? = null,
     /** Paired smartphone (e.g. Pixel 9) details. */
     val pairedPhone: com.droid.wayfinder.data.PairedPhone? = null,
     /** Discovered Linux development environment root path (`doc://...`, `saf://...`, or local `LinuxFiles`), if available. */
@@ -194,9 +249,33 @@ data class AppState(
     val linuxProviderAuthority: String? = null,
     /** Discovered managed Work / Personal profiles via CrossProfileApps. */
     val workProfiles: List<com.droid.wayfinder.data.WorkProfileTarget> = emptyList(),
+    /** Width in dp of the active Details-view pane when mounted, used to scope column-move actions to displayed columns. */
+    val activeDetailsWidthDp: Float? = null,
+    /** Effective font scale of the active Details-view pane. */
+    val activeFontScale: Float = 1f,
+    /** Visibility flags for optional sidebar integrations and sections. */
+    val sidebarVisibility: com.droid.wayfinder.data.SidebarVisibility = com.droid.wayfinder.data.SidebarVisibility(),
+    /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
+    val showSafMountTip: Boolean = true,
+    /** Non-null while a tab is detached during a tear/merge drag gesture (hidden from strip until drop/cancel). */
+    val detachedTabId: Long? = null,
+    /** Bounded directory index backing omnibox-style autocomplete in the toolbar address bar. */
+    val directoryIndex: DirectoryIndex = DirectoryIndex.EMPTY,
+    /** True while a background directory index scan is actively running. */
+    val directoryIndexing: Boolean = false,
+    /** True while the address bar has an active suggestion that `Tab` should complete rather than moving focus. */
+    val addressTabCompletable: Boolean = false,
 ) {
-    /** The tab selected in the tab strip (left pane in dual-pane mode). */
-    val mainTab: TabState get() = tabs.firstOrNull { it.id == activeId } ?: tabs.first()
+    /** Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag). */
+    val visibleTabs: List<TabState>
+        get() = if (detachedTabId == null) tabs else tabs.filter { it.id != detachedTabId }
+
+    /** The tab selected in the tab strip (left pane in dual-pane mode), previewing the remaining tab while torn. */
+    val mainTab: TabState
+        get() {
+            val pool = visibleTabs.ifEmpty { tabs }
+            return pool.firstOrNull { it.id == activeId } ?: pool.first()
+        }
     /** The pane that keyboard shortcuts and menus act on. */
     val active: TabState get() = if (dualPane && rightActive && secondary != null) secondary else mainTab
     /** The non-focused pane in dual-pane mode. */
@@ -207,6 +286,7 @@ data class AppState(
             mounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
             driveAccounts.mapNotNull { acc -> acc.mountPath?.let { com.droid.wayfinder.data.FsPath.normalize(it) to "Drive (${acc.email})" } }.toMap() +
             oneDriveAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
+            dropboxAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
             pairedPhone?.takeIf { it.isMounted && it.path != com.droid.wayfinder.data.FsPath.PHONE_ROOT }
                 ?.let {
                     mapOf(
@@ -221,9 +301,53 @@ data class AppState(
         else -> rootLabels[com.droid.wayfinder.data.FsPath.normalize(path)] ?: com.droid.wayfinder.data.FsPath.name(path)
     }
 
+    /** Normalized path of the primary non-removable Internal storage root, if present. */
+    val primaryRootPath: String?
+        get() = roots.firstOrNull { !it.removable && it.label.equals("Internal storage", ignoreCase = true) }
+            ?.path
+            ?.let { com.droid.wayfinder.data.FsPath.normalize(it) }
+
     /** Human-readable path for headers, details, and the editable address bar (e.g. `Pixel 8a/Documents`). */
     fun displayPath(path: String, separator: String = "/"): String =
         com.droid.wayfinder.data.FsPath.friendlyPath(path, rootLabels, separator)
+
+    /** Compact path for the toolbar address bar: omits the redundant `Internal storage` prefix for primary storage. */
+    fun addressBarPath(path: String): String {
+        val norm = com.droid.wayfinder.data.FsPath.normalize(path)
+        val primary = primaryRootPath
+        if (primary != null) {
+            if (norm == primary) return ""
+            if (com.droid.wayfinder.data.FsPath.isWithin(primary, norm)) {
+                return norm.removePrefix(primary).trimStart('/')
+            }
+        }
+        return displayPath(norm, "/")
+    }
+
+    fun isColumnVisible(key: com.droid.wayfinder.data.SortKey): Boolean = when (key) {
+        com.droid.wayfinder.data.SortKey.Name -> true
+        com.droid.wayfinder.data.SortKey.Modified -> modifiedColumn
+        com.droid.wayfinder.data.SortKey.Type -> typeColumn
+        com.droid.wayfinder.data.SortKey.Size -> sizeColumn
+        com.droid.wayfinder.data.SortKey.Tags -> tagsColumn
+        com.droid.wayfinder.data.SortKey.Permissions -> permsColumn
+    }
+
+    fun isSortKeyAvailable(
+        key: com.droid.wayfinder.data.SortKey,
+        viewMode: com.droid.wayfinder.data.ViewMode = active.viewMode,
+    ): Boolean = viewMode != com.droid.wayfinder.data.ViewMode.Details || isColumnVisible(key)
+
+    fun columnWidth(key: com.droid.wayfinder.data.SortKey): Float =
+        (columnWidths[key] ?: com.droid.wayfinder.data.defaultColumnWidth(key))
+            .coerceIn(com.droid.wayfinder.data.MIN_COLUMN_WIDTH_DP, com.droid.wayfinder.data.MAX_COLUMN_WIDTH_DP)
+
+    val visibleMetadataColumns: List<com.droid.wayfinder.data.SortKey>
+        get() = com.droid.wayfinder.data.normalizeColumnOrder(columnOrder).filter { isColumnVisible(it) }
+
+    val displayedMetadataColumns: List<com.droid.wayfinder.data.SortKey>
+        get() = activeDetailsWidthDp?.let { w -> visibleColumnsForWidthDp(this, w, activeFontScale) }
+            ?: visibleMetadataColumns
 }
 
 val Conflict.label: String

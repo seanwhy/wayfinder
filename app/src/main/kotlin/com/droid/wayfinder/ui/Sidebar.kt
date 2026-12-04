@@ -6,6 +6,8 @@ package com.droid.wayfinder.ui
 import android.view.PointerIcon as AndroidPointerIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -25,16 +27,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import com.droid.wayfinder.data.ColorTag
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -47,7 +54,6 @@ import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.AddToDrive
 import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Eject
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,16 +64,30 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +102,7 @@ private data class TreeRowData(
     val isBeta: Boolean = false,
     val driveAccount: com.droid.wayfinder.data.DriveAccount? = null,
     val oneDriveAccount: com.droid.wayfinder.data.OneDriveAccount? = null,
+    val dropboxAccount: com.droid.wayfinder.data.DropboxAccount? = null,
     val pairedPhone: com.droid.wayfinder.data.PairedPhone? = null,
 )
 
@@ -91,11 +112,12 @@ private fun flatten(
     isBeta: Boolean = false,
     driveAccount: com.droid.wayfinder.data.DriveAccount? = null,
     oneDriveAccount: com.droid.wayfinder.data.OneDriveAccount? = null,
+    dropboxAccount: com.droid.wayfinder.data.DropboxAccount? = null,
     pairedPhone: com.droid.wayfinder.data.PairedPhone? = null,
 ) {
     val expanded = path in s.tree.expanded
     val kids = s.tree.children[path]
-    out += TreeRowData(path, label, icon, tint, depth, expanded, path in s.tree.loading, kids == null || kids.isNotEmpty(), subtitle, isBeta, driveAccount, oneDriveAccount, pairedPhone)
+    out += TreeRowData(path, label, icon, tint, depth, expanded, path in s.tree.loading, kids == null || kids.isNotEmpty(), subtitle, isBeta, driveAccount, oneDriveAccount, dropboxAccount, pairedPhone)
     if (expanded && kids != null) {
         kids.filter { s.showHidden || !it.isHidden }.forEach {
             flatten(it.path, it.name, if (it.isShare) Icons.Outlined.FolderShared else Icons.Outlined.Folder, null, depth + 1, s, out)
@@ -107,19 +129,25 @@ private fun flatten(
 fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val menu = LocalMenu.current
+    val fm = LocalFocusManager.current
+    val focusCoord = LocalFocusCoordinator.current
+    val scope = rememberCoroutineScope()
     val activePath = s.active.path
     // Inside an archive the tree highlights the folder that holds the .zip.
     val treePath = FsPath.zipSplit(activePath)?.first?.let { FsPath.parent(it) } ?: activePath
-    val locations = remember(s.roots, s.linuxRootPath, s.tree, s.showHidden) {
+    val vis = s.sidebarVisibility
+    val locations = remember(s.roots, s.linuxRootPath, s.tree, s.showHidden, vis.linuxFiles) {
         buildList {
             s.roots.forEach {
-                val isBeta = com.droid.wayfinder.data.GooglebookEcosystem.isLinuxLocation(it.path, it.label, s.linuxRootPath)
-                flatten(it.path, it.label, rootIcon(it.removable), null, 0, s, this, it.subtitle, isBeta = isBeta)
+                val isLinux = com.droid.wayfinder.data.GooglebookEcosystem.isLinuxLocation(it.path, it.label, s.linuxRootPath)
+                if (!isLinux || vis.linuxFiles) {
+                    flatten(it.path, it.label, rootIcon(it.removable), null, 0, s, this, it.subtitle, isBeta = isLinux)
+                }
             }
         }
     }
-    val driveRows = remember(s.driveAccounts, s.tree, s.showHidden) {
-        buildList {
+    val driveRows = remember(s.driveAccounts, s.tree, s.showHidden, vis.googleDrive) {
+        if (!vis.googleDrive) emptyList() else buildList {
             s.driveAccounts.forEach { acc ->
                 val rootPath = acc.mountPath ?: "gdrive://${acc.email}/root"
                 if (acc.isMounted && acc.mountPath != null) {
@@ -130,8 +158,8 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             }
         }
     }
-    val oneDriveRows = remember(s.oneDriveAccounts, s.tree, s.showHidden) {
-        buildList {
+    val oneDriveRows = remember(s.oneDriveAccounts, s.tree, s.showHidden, vis.oneDrive) {
+        if (!vis.oneDrive) emptyList() else buildList {
             s.oneDriveAccounts.forEach { acc ->
                 flatten(
                     acc.rootPath,
@@ -147,14 +175,29 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             }
         }
     }
-    val phoneDefaultName = stringResource(R.string.sidebar_phone)
-    val phoneCrossDeviceSub = stringResource(R.string.phone_subtitle_cross_device)
-    val phoneRows = remember(s.pairedPhone, s.quickAccessAvailable, s.tree, s.showHidden, phoneDefaultName, phoneCrossDeviceSub) {
-        buildList {
+    val dropboxRows = remember(s.dropboxAccounts, s.tree, s.showHidden, vis.dropbox) {
+        if (!vis.dropbox) emptyList() else buildList {
+            s.dropboxAccounts.forEach { acc ->
+                flatten(
+                    acc.rootPath,
+                    acc.sidebarTitle,
+                    Icons.Outlined.Cloud,
+                    null,
+                    0,
+                    s,
+                    this,
+                    acc.sidebarSubtitle,
+                    dropboxAccount = acc,
+                )
+            }
+        }
+    }
+    val phoneRows = remember(s.pairedPhone, s.quickAccessAvailable, s.tree, s.showHidden, vis.phone) {
+        if (!vis.phone) emptyList() else buildList {
             val phone = s.pairedPhone ?: if (s.quickAccessAvailable) {
                 com.droid.wayfinder.data.PairedPhone(
-                    name = phoneDefaultName,
-                    subtitle = phoneCrossDeviceSub,
+                    name = "Phone",
+                    subtitle = "Cross-Device · Browse or import",
                     path = FsPath.PHONE_ROOT,
                     isConnected = true,
                     authority = com.droid.wayfinder.data.PhoneDetector.QUICK_ACCESS_AUTHORITY,
@@ -178,17 +221,21 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             setOfNotNull(s.pairedPhone?.path?.takeIf { it != FsPath.PHONE_ROOT })
     }
     // Saved servers and cloud / SAF mounts first (with eject buttons), filtering out those mapped to Drive accounts or Phone
-    val mountRows = remember(s.mounts, s.linuxRootPath, s.tree, s.showHidden, specialMountPaths) {
-        buildList {
+    val mountRows = remember(s.mounts, s.linuxRootPath, s.tree, s.showHidden, specialMountPaths, vis.networkAndCloud, vis.linuxFiles) {
+        if (!vis.networkAndCloud) emptyList() else buildList {
             s.mounts.filter { it.path !in specialMountPaths }.forEach { m ->
-                val isBeta = com.droid.wayfinder.data.GooglebookEcosystem.isLinuxLocation(m.path, m.label, s.linuxRootPath)
-                flatten(m.path, m.label, if (m.saf) Icons.Outlined.Cloud else Icons.Outlined.Dns, null, 0, s, this, isBeta = isBeta)
+                val isLinux = com.droid.wayfinder.data.GooglebookEcosystem.isLinuxLocation(m.path, m.label, s.linuxRootPath)
+                if (!isLinux || vis.linuxFiles) {
+                    flatten(m.path, m.label, if (m.saf) Icons.Outlined.Cloud else Icons.Outlined.Dns, null, 0, s, this, isBeta = isLinux)
+                }
             }
         }
     }
-    val network = remember(s.network, s.mounts, s.tree, s.showHidden) {
-        val mounted = s.mounts.mapTo(HashSet()) { it.path }
-        buildList { s.network.filter { it.path !in mounted }.forEach { flatten(it.path, it.name, it.icon(), null, 0, s, this) } }
+    val network = remember(s.network, s.mounts, s.tree, s.showHidden, vis.networkAndCloud) {
+        if (!vis.networkAndCloud) emptyList() else {
+            val mounted = s.mounts.mapTo(HashSet()) { it.path }
+            buildList { s.network.filter { it.path !in mounted }.forEach { flatten(it.path, it.name, it.icon(), null, 0, s, this) } }
+        }
     }
     val listState = rememberLazyListState()
     val locStart = remember { IntArray(1) }
@@ -203,12 +250,55 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             delay(100)
         }
     }
-    LazyColumn(modifier.padding(horizontal = 8.dp), listState, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    Box(
+        modifier.onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) return@onPreviewKeyEvent false
+            when (e.key) {
+                Key.DirectionDown -> {
+                    val moved = fm.moveFocus(FocusDirection.Down)
+                    if (!moved && listState.canScrollForward) {
+                        scope.launch {
+                            listState.scrollBy(96f)
+                            fm.moveFocus(FocusDirection.Down)
+                        }
+                    }
+                    true
+                }
+                Key.DirectionUp -> {
+                    if (focusCoord.firstSidebarItemFocused) {
+                        true
+                    } else {
+                        val moved = fm.moveFocus(FocusDirection.Up)
+                        if (!moved && listState.canScrollBackward) {
+                            scope.launch {
+                                listState.scrollBy(-96f)
+                                fm.moveFocus(FocusDirection.Up)
+                            }
+                        }
+                        true
+                    }
+                }
+                else -> false
+            }
+        },
+    ) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp), listState, verticalArrangement = Arrangement.spacedBy(1.dp)) {
         var n = 0
         item { SectionTitle(stringResource(R.string.quick_access_section)) }; n++
         item {
+            val recentsFocus = remember { FocusRequester() }
+            androidx.compose.runtime.DisposableEffect(recentsFocus) {
+                focusCoord.activeSidebarRequester = recentsFocus
+                onDispose {
+                    if (focusCoord.activeSidebarRequester === recentsFocus) {
+                        focusCoord.activeSidebarRequester = null
+                    }
+                }
+            }
             SidebarItem(
                 stringResource(R.string.nav_recents), Icons.Outlined.History, 0, activePath == FsPath.RECENTS_ROOT, null,
+                focusRequester = recentsFocus,
+                onFocusChanged = { focusCoord.firstSidebarItemFocused = it },
                 onClick = { vm.navigate(FsPath.RECENTS_ROOT) }, onMiddle = { vm.newTab(FsPath.RECENTS_ROOT, activate = false) },
                 onSecondary = { menu.show(it, sidebarMenu(vm, s, FsPath.RECENTS_ROOT, false)) },
             )
@@ -225,7 +315,7 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
         item { SectionTitle(stringResource(R.string.pinned_section)) }; n++
         if (s.pins.isEmpty()) {
             item {
-                Text(stringResource(R.string.sidebar_empty_pinned_hint), Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                Text("Right-click a file or folder and choose “Pin to sidebar”", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             n++
@@ -236,12 +326,11 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     FsPath.isLocalFile(p) && java.io.File(p).isFile
                 }
             }
-            val pinTitle = s.localizedTitleOf(p)
             SidebarItem(
-                label = pinTitle, icon = pinIcon(p, isKnownFile = isLocalFile), depth = 0,
+                label = s.localizedTitleOf(p), icon = pinIcon(p, isKnownFile = isLocalFile), depth = 0,
                 selected = p == activePath || (isLocalFile && p in s.active.selection),
                 dropPath = p.takeIf { !isLocalFile },
-                trailing = { HeaderAction(Icons.Filled.PushPin, stringResource(R.string.sidebar_unpin_target, pinTitle)) { vm.unpin(p) } },
+                trailing = { HeaderAction(Icons.Filled.PushPin, stringResource(R.string.action_unpin_item, s.localizedTitleOf(p))) { vm.unpin(p) } },
                 onClick = { vm.openPinned(p) }, onMiddle = { vm.openPinned(p, newTab = true) },
                 onSecondary = { menu.show(it, sidebarMenu(vm, s, p, true)) },
             )
@@ -251,14 +340,18 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
         item {
             SectionTitle(stringResource(R.string.locations_section), trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    HeaderAction(Icons.Outlined.MyLocation, stringResource(R.string.sidebar_locate_active_folder)) { vm.locateInTree() }
-                    HeaderAction(Icons.Outlined.UnfoldLess, stringResource(R.string.sidebar_collapse_tree)) { vm.collapseTree() }
+                    HeaderAction(
+                        icon = Icons.Outlined.MyLocation,
+                        tooltip = stringResource(R.string.tooltip_locate_active_folder),
+                        contentDesc = stringResource(R.string.palette_locate_folder),
+                    ) { vm.locateInTree() }
+                    HeaderAction(Icons.Outlined.UnfoldLess, stringResource(R.string.palette_collapse_tree)) { vm.collapseTree() }
                 }
             })
         }; n++
         locStart[0] = n
         items(locations, key = { "loc${it.path}" }) { r -> TreeItem(vm, s, r, treePath, menu) }
-        if (s.linuxProviderAuthority != null && s.linuxRootPath == null) {
+        if (vis.linuxFiles && s.linuxProviderAuthority != null && s.linuxRootPath == null) {
             item(key = "linux_mount_prompt") {
                 SidebarItem(
                     label = stringResource(R.string.sidebar_linux_files),
@@ -269,14 +362,17 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     subtitle = stringResource(R.string.sidebar_linux_mount_subtitle),
                     badge = stringResource(R.string.badge_beta),
                     onClick = { vm.requestMountLinuxFiles() },
+                    onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.LinuxFiles)) },
                 )
             }
         }
 
         // Paired phone (e.g. Pixel 9 · Internal storage) matching the system Files app layout
-        items(phoneRows, key = { "phone${it.depth}${it.path}" }) { r ->
-            val mount = if (r.depth == 0) s.mounts.firstOrNull { it.path == r.path } else null
-            TreeItem(vm, s, r, activePath, menu, mount = mount)
+        if (vis.phone) {
+            items(phoneRows, key = { "phone${it.depth}${it.path}" }) { r ->
+                val mount = if (r.depth == 0) s.mounts.firstOrNull { it.path == r.path } else null
+                TreeItem(vm, s, r, activePath, menu, mount = mount)
+            }
         }
 
         // Enterprise Work Profile switching via CrossProfileApps
@@ -288,84 +384,141 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     depth = 0,
                     selected = false,
                     dropPath = null,
-                    subtitle = stringResource(R.string.sidebar_managed_profile_subtitle),
+                    subtitle = "Managed profile",
                     onClick = { vm.openWorkProfile(wp) },
                 )
             }
         }
 
         // Google Drive integration matching system Files app
-        item { Divider() }
-        item {
-            SectionTitle(stringResource(R.string.google_drive_section), trailing = {
-                HeaderAction(Icons.Outlined.AddToDrive, stringResource(R.string.sidebar_mount_drive_folder)) {
-                    if (s.driveAccounts.isEmpty()) vm.requestGoogleAccountSignIn() else vm.requestMountSaf(s.driveAccounts.first().email)
-                }
-            })
-        }
-        if (driveRows.isEmpty()) {
+        if (vis.googleDrive) {
+            item { Divider() }
             item {
-                SidebarItem(
-                    label = stringResource(R.string.sidebar_sign_in_drive),
-                    icon = Icons.Outlined.Cloud,
-                    depth = 0,
-                    selected = false,
-                    dropPath = null,
-                    subtitle = stringResource(R.string.sidebar_sign_in_drive_subtitle),
-                    iconComposable = { GoogleDriveIcon(Modifier.size(20.dp)) },
-                    onClick = { vm.requestGoogleAccountSignIn() },
+                SectionTitle(
+                    text = stringResource(R.string.google_drive_section),
+                    onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.GoogleDrive)) },
+                    trailing = {
+                        HeaderAction(Icons.Outlined.AddToDrive, stringResource(R.string.action_mount_drive_folder)) {
+                            if (s.driveAccounts.isEmpty()) vm.requestGoogleAccountSignIn() else vm.requestMountSaf(s.driveAccounts.first().email)
+                        }
+                    },
                 )
             }
-        } else {
-            items(driveRows, key = { "drive${it.depth}${it.path}" }) { r ->
-                val mount = if (r.depth == 0) s.mounts.firstOrNull { it.path == r.path } else null
-                TreeItem(vm, s, r, activePath, menu, mount = mount)
+            if (driveRows.isEmpty()) {
+                item {
+                    SidebarItem(
+                        label = "Sign in to Google Drive…",
+                        icon = Icons.Outlined.Cloud,
+                        depth = 0,
+                        selected = false,
+                        dropPath = null,
+                        subtitle = "Connect account or mount Drive folder",
+                        iconComposable = { GoogleDriveIcon(Modifier.size(20.dp)) },
+                        onClick = { vm.requestGoogleAccountSignIn() },
+                        onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.GoogleDrive)) },
+                    )
+                }
+            } else {
+                items(driveRows, key = { "drive${it.depth}${it.path}" }) { r ->
+                    val mount = if (r.depth == 0) s.mounts.firstOrNull { it.path == r.path } else null
+                    TreeItem(vm, s, r, activePath, menu, mount = mount)
+                }
             }
         }
 
         // Microsoft OneDrive (Personal + Microsoft 365) via Graph v1.0
-        item { Divider() }
-        item {
-            val addOneDriveDesc = stringResource(R.string.onedrive_add_account)
-            SectionTitle(stringResource(R.string.onedrive_section), trailing = {
-                HeaderAction(Icons.Outlined.Add, addOneDriveDesc) { vm.showConnectOneDriveDialog() }
-            })
-        }
-        if (oneDriveRows.isEmpty()) {
-            item(key = "onedrive_empty") {
-                SidebarItem(
-                    label = stringResource(R.string.onedrive_sign_in_prompt),
-                    icon = Icons.Outlined.Cloud,
-                    depth = 0,
-                    selected = false,
-                    dropPath = null,
-                    subtitle = stringResource(R.string.onedrive_sign_in_subtitle),
-                    iconComposable = { OneDriveIcon(Modifier.size(20.dp)) },
-                    onClick = { vm.showConnectOneDriveDialog() },
+        if (vis.oneDrive) {
+            item { Divider() }
+            item {
+                val addOneDriveDesc = stringResource(R.string.onedrive_add_account)
+                SectionTitle(
+                    text = stringResource(R.string.onedrive_section),
+                    onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.OneDrive)) },
+                    trailing = {
+                        HeaderAction(Icons.Outlined.Add, addOneDriveDesc) { vm.showConnectOneDriveDialog() }
+                    },
                 )
             }
-        } else {
-            items(oneDriveRows, key = { "onedrive${it.depth}${it.path}" }) { r ->
-                TreeItem(vm, s, r, activePath, menu)
+            if (oneDriveRows.isEmpty()) {
+                item(key = "onedrive_empty") {
+                    SidebarItem(
+                        label = stringResource(R.string.onedrive_sign_in_prompt),
+                        icon = Icons.Outlined.Cloud,
+                        depth = 0,
+                        selected = false,
+                        dropPath = null,
+                        subtitle = stringResource(R.string.onedrive_sign_in_subtitle),
+                        iconComposable = { OneDriveIcon(Modifier.size(20.dp)) },
+                        onClick = { vm.showConnectOneDriveDialog() },
+                        onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.OneDrive)) },
+                    )
+                }
+            } else {
+                items(oneDriveRows, key = { "onedrive${it.depth}${it.path}" }) { r ->
+                    TreeItem(vm, s, r, activePath, menu)
+                }
             }
         }
-        item { Divider() }
-        item {
-            SectionTitle(stringResource(R.string.network_and_cloud_section), trailing = {
-                if (s.scanning) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                else HeaderAction(Icons.Outlined.Refresh, stringResource(R.string.action_rescan)) { vm.navigate(FsPath.SMB_ROOT); vm.refresh() }
-            })
+
+        // Dropbox (Personal + Business / Team Space) via HTTP API v2
+        if (vis.dropbox) {
+            item { Divider() }
+            item {
+                val addDropboxDesc = stringResource(R.string.dropbox_add_account)
+                SectionTitle(
+                    text = stringResource(R.string.dropbox_section),
+                    badge = stringResource(R.string.badge_beta),
+                    onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.Dropbox)) },
+                    trailing = {
+                        HeaderAction(Icons.Outlined.Add, addDropboxDesc) { vm.showConnectDropboxDialog() }
+                    },
+                )
+            }
+            if (dropboxRows.isEmpty()) {
+                item(key = "dropbox_empty") {
+                    SidebarItem(
+                        label = stringResource(R.string.dropbox_sign_in_prompt),
+                        icon = Icons.Outlined.Cloud,
+                        depth = 0,
+                        selected = false,
+                        dropPath = null,
+                        subtitle = stringResource(R.string.dropbox_sign_in_subtitle),
+                        iconComposable = { DropboxIcon(Modifier.size(20.dp)) },
+                        onClick = { vm.showConnectDropboxDialog() },
+                        onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.Dropbox)) },
+                    )
+                }
+            } else {
+                items(dropboxRows, key = { "dropbox${it.depth}${it.path}" }) { r ->
+                    TreeItem(vm, s, r, activePath, menu)
+                }
+            }
         }
-        items(mountRows, key = { "mnt${it.depth}${it.path}" }) { r ->
-            TreeItem(vm, s, r, activePath, menu, mount = if (r.depth == 0) s.mounts.firstOrNull { it.path == r.path } else null)
+
+        if (vis.networkAndCloud) {
+            item { Divider() }
+            item {
+                SectionTitle(
+                    text = stringResource(R.string.network_and_cloud_section),
+                    onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.NetworkAndCloud)) },
+                    trailing = {
+                        if (s.scanning) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        else HeaderAction(Icons.Outlined.Refresh, stringResource(R.string.action_rescan_network)) { vm.navigate(FsPath.SMB_ROOT); vm.refresh() }
+                    },
+                )
+            }
+            items(mountRows, key = { "mnt${it.depth}${it.path}" }) { r ->
+                TreeItem(vm, s, r, activePath, menu, mount = if (r.depth == 0) s.mounts.firstOrNull { it.path == r.path } else null)
+            }
+            items(network, key = { "net${it.path}" }) { r -> TreeItem(vm, s, r, activePath, menu) }
+            item {
+                SidebarItem("Connect to Server…", Icons.Outlined.Add, 0, false, null, null, onClick = { vm.showConnectDialog() })
+            }
+            item {
+                SidebarItem("Mount Cloud / SAF…", Icons.Outlined.AddToDrive, 0, false, null, null, onClick = { vm.requestMountSaf() })
+            }
         }
-        items(network, key = { "net${it.path}" }) { r -> TreeItem(vm, s, r, activePath, menu) }
-        item {
-            SidebarItem(stringResource(R.string.sidebar_connect_to_server), Icons.Outlined.Add, 0, false, null, null, onClick = { vm.showConnectDialog() })
-        }
-        item {
-            SidebarItem(stringResource(R.string.sidebar_mount_cloud_saf), Icons.Outlined.AddToDrive, 0, false, null, null, onClick = { vm.requestMountSaf() })
-        }
+
         item { Divider() }
         item {
             SidebarItem(
@@ -374,52 +527,89 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 onSecondary = { menu.show(it, sidebarMenu(vm, s, FsPath.TRASH_ROOT, false)) },
             )
         }
+        if (vis.colorTags) {
+            item { Divider() }
+            item {
+                SectionTitle(
+                    text = stringResource(R.string.color_tags_section),
+                    onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.ColorTags)) },
+                )
+            }
+            items(ColorTag.entries, key = { "tag${it.name}" }) { t ->
+                val path = FsPath.tagPath(t)
+                val count = s.marks.tags.count { t in it.value }
+                SidebarItem(
+                    t.label, Icons.Filled.Circle, 0, activePath == path, path, tint = Color(t.argb),
+                    trailing = if (count > 0) ({ Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant) }) else null,
+                    onClick = { vm.navigate(path) }, onMiddle = { vm.newTab(path, activate = false) },
+                    onSecondary = { menu.show(it, sidebarMenu(vm, s, path, false) + sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.ColorTags)) },
+                )
+            }
+        }
         item { Divider() }
-        item { SectionTitle(stringResource(R.string.color_tags_section)) }
-        items(ColorTag.entries, key = { "tag${it.name}" }) { t ->
-            val path = FsPath.tagPath(t)
-            val count = s.marks.tags.count { t in it.value }
+        item(key = "customize_sidebar") {
             SidebarItem(
-                stringResource(t.labelRes), Icons.Filled.Circle, 0, activePath == path, path, tint = Color(t.argb),
-                trailing = if (count > 0) ({ Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant) }) else null,
-                onClick = { vm.navigate(path) }, onMiddle = { vm.newTab(path, activate = false) },
-                onSecondary = { menu.show(it, sidebarMenu(vm, s, path, false)) },
+                label = stringResource(R.string.action_customize_sidebar),
+                icon = Icons.Outlined.Settings,
+                depth = 0,
+                selected = false,
+                dropPath = null,
+                onClick = { vm.showSettings(com.droid.wayfinder.data.SettingsSection.Integrations) },
             )
         }
         item { Box(Modifier.height(12.dp)) }
+        }
+        LazyListScrollbar(listState, Modifier.align(Alignment.CenterEnd))
     }
 }
 
 @Composable
-private fun HeaderAction(icon: ImageVector, desc: String, onClick: () -> Unit) {
-    Box(
-        Modifier.sizeIn(minWidth = 28.dp, minHeight = 28.dp).clip(RoundedCornerShape(14.dp)).mouseGestures(desc, role = Role.Button, onClickLabel = desc, onClick = { _, _, _ -> onClick() }),
-        contentAlignment = Alignment.Center,
-    ) { Icon(icon, desc, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+private fun HeaderAction(
+    icon: ImageVector,
+    tooltip: String,
+    contentDesc: String = tooltip,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    ActionTooltip(tooltip) {
+        Box(
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .keyboardFocusableItem(shape = CircleShape, onActivate = { _, _ -> onClick() })
+                .clip(RoundedCornerShape(24.dp))
+                .background(if (hovered) cs.onSurface.copy(alpha = 0.08f) else Color.Transparent)
+                .hoverable(hover)
+                .mouseGestures(contentDesc, role = Role.Button, contentDescription = contentDesc, onClickLabel = contentDesc, onClick = { _, _, _ -> onClick() }),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant) }
+    }
 }
 
 @Composable
 private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePath: String, menu: MenuController, mount: Mount? = null) {
     val driveAcc = r.driveAccount
     val oneDriveAcc = r.oneDriveAccount
+    val dropboxAcc = r.dropboxAccount
     val phone = r.pairedPhone
-    val displayLabel = when {
-        r.depth > 0 -> r.label
-        driveAcc != null && r.label == "Drive" -> stringResource(R.string.sidebar_drive)
-        phone != null -> localizePhoneName(r.label)
-        else -> localizeRootLabel(r.label)
-    }
-    val displaySubtitle = localizeSubtitle(r.subtitle)
     val selected = when {
         driveAcc != null && !r.expanded ->
             (driveAcc.mountPath != null && (driveAcc.mountPath == activePath || FsPath.isWithin(driveAcc.mountPath, activePath))) ||
                 activePath.startsWith("gdrive://${driveAcc.email}")
         oneDriveAcc != null && !r.expanded ->
             activePath == oneDriveAcc.rootPath || FsPath.isWithin(oneDriveAcc.rootPath, activePath)
+        dropboxAcc != null && !r.expanded ->
+            activePath == dropboxAcc.rootPath || FsPath.isWithin(dropboxAcc.rootPath, activePath)
         phone != null && !r.expanded ->
             activePath == phone.path || FsPath.isWithin(phone.path, activePath) || activePath == FsPath.PHONE_ROOT
         else -> r.path == activePath
     }
+    val displayLabel = if (r.depth == 0 && driveAcc == null && oneDriveAcc == null && dropboxAcc == null) {
+        localizeDynamicLabel(r.label)
+    } else {
+        r.label
+    }
+    val displaySubtitle = localizeSubtitle(r.subtitle) ?: r.subtitle
     SidebarItem(
         label = displayLabel, icon = r.icon, depth = r.depth, selected = selected,
         dropPath = r.path.takeIf { !FsPath.isVirtual(it) && (!FsPath.isSmb(it) || FsPath.parseSmb(it).share != null) },
@@ -428,32 +618,39 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
         iconComposable = when {
             driveAcc != null -> ({ GoogleDriveIcon(Modifier.size(20.dp)) })
             oneDriveAcc != null -> ({ OneDriveIcon(Modifier.size(20.dp)) })
+            dropboxAcc != null -> ({ DropboxIcon(Modifier.size(20.dp)) })
             else -> null
         },
         expandable = r.expandable, expanded = r.expanded, loading = r.loading, onToggle = { vm.toggleTree(r.path) },
         trailing = when {
             driveAcc != null && driveAcc.isMounted && mount != null -> ({
-                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.sidebar_unmount_target, driveAcc.email)) { vm.eject(mount) }
+                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_unmount_item, driveAcc.email)) { vm.eject(mount) }
             })
             oneDriveAcc != null -> ({
-                HeaderAction(Icons.Outlined.Eject, "Sign out ${oneDriveAcc.email}") { vm.signOutOneDrive(oneDriveAcc.accountId) }
+                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_sign_out_item, oneDriveAcc.email)) { vm.signOutOneDrive(oneDriveAcc.accountId) }
+            })
+            dropboxAcc != null -> ({
+                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_sign_out_item, dropboxAcc.email)) { vm.signOutDropbox(dropboxAcc.accountId) }
             })
             phone != null && phone.isMounted && mount != null -> ({
-                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.sidebar_unmount_target, localizePhoneName(phone.name))) { vm.eject(mount) }
+                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_unmount_item, localizePhoneName(phone.name))) { vm.eject(mount) }
             })
             mount != null -> ({
-                HeaderAction(
-                    Icons.Outlined.Eject,
-                    if (mount.saf) stringResource(R.string.sidebar_unmount_target, mount.label) else stringResource(R.string.sidebar_disconnect_target, mount.label),
-                ) { vm.eject(mount) }
+                val ejectDesc = if (mount.saf) {
+                    stringResource(R.string.action_unmount_item, mount.label)
+                } else {
+                    stringResource(R.string.action_disconnect_item, mount.label)
+                }
+                HeaderAction(Icons.Outlined.Eject, ejectDesc) { vm.eject(mount) }
             })
-            r.path in s.pins -> ({ HeaderAction(Icons.Filled.PushPin, stringResource(R.string.sidebar_unpin_target, displayLabel)) { vm.unpin(r.path) } })
+            r.path in s.pins -> ({ HeaderAction(Icons.Filled.PushPin, stringResource(R.string.action_unpin_item, r.label)) { vm.unpin(r.path) } })
             else -> null
         },
         onClick = {
             when {
                 driveAcc != null -> vm.openDriveAccount(driveAcc)
                 oneDriveAcc != null -> vm.navigate(oneDriveAcc.rootPath)
+                dropboxAcc != null -> vm.navigate(dropboxAcc.rootPath)
                 phone != null -> vm.openPairedPhone(phone)
                 else -> vm.navigate(r.path)
             }
@@ -462,6 +659,7 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
             when {
                 driveAcc != null -> driveAcc.mountPath?.let { vm.newTab(it, activate = false) }
                 oneDriveAcc != null -> vm.newTab(oneDriveAcc.rootPath, activate = false)
+                dropboxAcc != null -> vm.newTab(dropboxAcc.rootPath, activate = false)
                 phone != null -> vm.newTab(phone.path, activate = false)
                 else -> vm.newTab(r.path, activate = false)
             }
@@ -470,10 +668,16 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
             when {
                 driveAcc != null -> menu.show(it, driveAccountMenu(vm, driveAcc, mount))
                 oneDriveAcc != null -> menu.show(it, oneDriveAccountMenu(vm, oneDriveAcc))
+                dropboxAcc != null -> menu.show(it, dropboxAccountMenu(vm, dropboxAcc))
                 phone != null -> menu.show(it, phoneMenu(vm, phone, mount))
                 else -> {
                     val base = sidebarMenu(vm, s, r.path, r.path in s.pins)
-                    menu.show(it, if (mount == null) base else base + mountMenu(vm, mount))
+                    val withMount = if (mount == null) base else base + mountMenu(vm, mount)
+                    val isLinux = r.depth == 0 && com.droid.wayfinder.data.GooglebookEcosystem.isLinuxLocation(r.path, r.label, s.linuxRootPath)
+                    menu.show(
+                        it,
+                        if (isLinux) withMount + sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.LinuxFiles) else withMount,
+                    )
                 }
             }
         },
@@ -481,9 +685,58 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
 }
 
 @Composable
-private fun SectionTitle(text: String, trailing: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+private fun SectionTitle(
+    text: String,
+    badge: String? = null,
+    onSecondary: ((androidx.compose.ui.geometry.Offset) -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    var rootOrigin by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val ctxMod = if (onSecondary != null) {
+        Modifier
+            .onGloballyPositioned { rootOrigin = it.boundsInRoot().topLeft }
+            .pointerInput(onSecondary) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull() ?: continue
+                        if (event.buttons.isSecondaryPressed && !change.previousPressed && change.pressed) {
+                            change.consume()
+                            onSecondary(rootOrigin + change.position)
+                        }
+                    }
+                }
+            }
+            .pointerInput(onSecondary, "longPress") {
+                detectTapGestures(onLongPress = { offset -> onSecondary(rootOrigin + offset) })
+            }
+    } else {
+        Modifier
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(ctxMod)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text,
+                Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (badge != null) {
+                BetaBadge(badge)
+            }
+        }
         trailing?.invoke()
     }
 }
@@ -506,12 +759,19 @@ private fun SidebarItem(
     expanded: Boolean = false,
     loading: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
     onToggle: () -> Unit = {},
     onClick: () -> Unit,
     onMiddle: () -> Unit = {},
-    onSecondary: (androidx.compose.ui.geometry.Offset) -> Unit = {},
+    onSecondary: ((androidx.compose.ui.geometry.Offset) -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val focusCoord = LocalFocusCoordinator.current
+    val effectiveRequester = focusRequester ?: remember { FocusRequester() }
+    androidx.compose.runtime.DisposableEffect(effectiveRequester) {
+        onDispose { focusCoord.removeSidebarItem(effectiveRequester) }
+    }
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val drag = LocalDrag.current
@@ -522,43 +782,71 @@ private fun SidebarItem(
         hovered -> cs.onSurface.copy(alpha = 0.07f)
         else -> Color.Transparent
     }
-    val itemHeight = if (subtitle != null) 44.dp else 36.dp
-    val openLabel = stringResource(R.string.sidebar_open_target, label)
-    val toggleLabel = if (expanded) stringResource(R.string.sidebar_collapse_target, label) else stringResource(R.string.sidebar_expand_target, label)
-    val chevronDesc = if (expanded) stringResource(R.string.sidebar_collapse) else stringResource(R.string.sidebar_expand)
+    val itemHeight = 48.dp
+    val shape = RoundedCornerShape(18.dp)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = itemHeight).clip(RoundedCornerShape(18.dp)).background(bg).hoverable(hover)
+        Modifier.fillMaxWidth().heightIn(min = itemHeight)
+            .onGloballyPositioned { coords ->
+                focusCoord.updateSidebarItem(effectiveRequester, coords.boundsInRoot().top)
+            }
+            .keyboardFocusableItem(
+                shape = shape,
+                focusRequester = effectiveRequester,
+                onFocusChanged = onFocusChanged,
+                onKeyDown = { e ->
+                    when {
+                        expandable && e.key == Key.DirectionRight && !expanded -> { onToggle(); true }
+                        expandable && e.key == Key.DirectionLeft && expanded -> { onToggle(); true }
+                        else -> false
+                    }
+                },
+                onActivate = { _, _ -> onClick() },
+                onContextMenu = onSecondary,
+            )
+            .clip(shape).background(bg)
+            .hoverable(hover)
             .dropTarget(dropPath)
             .mouseGestures(
                 label + depth + dropPath + subtitle.orEmpty(),
                 role = Role.Button,
                 selected = selected,
-                onClickLabel = openLabel,
+                onClickLabel = "Open $label",
                 onClick = { _, _, _ -> onClick() }, onMiddle = onMiddle,
-                onSecondary = onSecondary, onLongPress = onSecondary,
+                onSecondary = onSecondary ?: {}, onLongPress = onSecondary ?: {},
             )
-            .padding(start = 6.dp + 14.dp * depth, end = 10.dp, top = 2.dp, bottom = 2.dp),
+            .padding(start = 4.dp + 14.dp * depth, end = 10.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.sizeIn(minWidth = 28.dp, minHeight = 28.dp).clip(RoundedCornerShape(14.dp)).then(
-                if (expandable) {
-                    Modifier.mouseGestures(
-                        "toggle$label$depth",
-                        role = Role.Button,
-                        onClickLabel = toggleLabel,
-                        onClick = { _, _, _ -> onToggle() },
-                    )
-                } else Modifier,
-            ),
-            contentAlignment = Alignment.Center,
-        ) {
-            when {
-                loading -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
-                expandable -> Icon(
-                    if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, chevronDesc,
-                    Modifier.size(18.dp), tint = cs.onSurfaceVariant,
-                )
+        if (expandable) {
+            val toggleDesc = stringResource(if (expanded) R.string.action_collapse_folder else R.string.action_expand_folder, label)
+            val toggleIconDesc = stringResource(if (expanded) R.string.action_collapse else R.string.action_expand)
+            ActionTooltip(toggleDesc) {
+                Box(
+                    Modifier.size(48.dp)
+                        .keyboardFocusableItem(shape = CircleShape, onActivate = { _, _ -> onToggle() })
+                        .clip(RoundedCornerShape(24.dp))
+                        .mouseGestures(
+                            "toggle$label$depth",
+                            role = Role.Button,
+                            contentDescription = toggleIconDesc,
+                            onClickLabel = toggleDesc,
+                            onClick = { _, _, _ -> onToggle() },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                    } else {
+                        Icon(
+                            if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null,
+                            Modifier.size(18.dp), tint = cs.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                if (loading) CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
             }
         }
         if (iconComposable != null) {
@@ -579,7 +867,7 @@ private fun SidebarItem(
                     color = if (selected) cs.onSecondaryContainer else cs.onSurface,
                 )
                 if (badge != null) {
-                    SidebarBetaBadge(badge, selected = selected)
+                    BetaBadge(badge, selected = selected)
                 }
             }
             if (subtitle != null) {
@@ -594,7 +882,7 @@ private fun SidebarItem(
 }
 
 @Composable
-private fun SidebarBetaBadge(text: String, selected: Boolean) {
+internal fun BetaBadge(text: String, selected: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     val containerColor = if (selected) cs.tertiaryContainer else cs.tertiaryContainer.copy(alpha = 0.85f)
     Box(

@@ -4,6 +4,7 @@
 package com.droid.wayfinder.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,10 +19,15 @@ import com.droid.wayfinder.data.RenamePlan
 import com.droid.wayfinder.data.RenameRule
 import com.droid.wayfinder.data.planBatchRename
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
@@ -37,34 +43,74 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.view.View
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentDataType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDataType
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isSensitiveData
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import com.droid.wayfinder.data.ApkFormatters
+import com.droid.wayfinder.data.ApkInfo
+import com.droid.wayfinder.data.ApkSignatureStatus
 import com.droid.wayfinder.data.Conflict
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.ImageFormatters
+import com.droid.wayfinder.data.ImageInfo
+import com.droid.wayfinder.data.MediaFormatters
+import com.droid.wayfinder.data.MediaInfo
+import com.droid.wayfinder.data.ZipCompressOptions
+import com.droid.wayfinder.data.ZipCompressionLevel
 import com.droid.wayfinder.data.formatItemCount
 import com.droid.wayfinder.data.formatSize
 
@@ -79,7 +125,8 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             stringResource(R.string.action_create),
             selectBase = true, onDismiss = vm::dismissDialog,
         ) { vm.createItem(it, d.folder) }
-        is Dialog.Compress -> NameDialog(stringResource(R.string.action_compress_to_zip), d.suggested, stringResource(R.string.action_compress), selectBase = false, onDismiss = vm::dismissDialog, suffix = ".zip") { vm.compress(d.sources, it) }
+        is Dialog.Compress -> CompressDialog(d, onDismiss = vm::dismissDialog) { name, options -> vm.compress(d.sources, name, options) }
+        is Dialog.ZipPassword -> ZipPasswordDialog(d, onDismiss = vm::dismissDialog) { pw -> vm.submitZipPassword(d.archivePath, pw) }
         is Dialog.Delete -> AlertDialog(
             onDismissRequest = vm::dismissDialog,
             title = { Text(stringResource(R.string.dialog_delete_permanent_title)) },
@@ -87,22 +134,11 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             confirmButton = { TextButton({ vm.confirmDelete(d.paths) }) { Text(stringResource(R.string.action_delete)) } },
             dismissButton = { TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel)) } },
         )
-        is Dialog.ConflictPrompt -> AlertDialog(
-            onDismissRequest = vm::dismissDialog,
-            title = { Text(if (d.names.size == 1) stringResource(R.string.dialog_conflict_single_title, d.names[0]) else icuStringResource(R.string.dialog_conflict_many_plural, d.names.size)) },
-            text = { Text(stringResource(R.string.dialog_conflict_message)) },
-            confirmButton = {
-                Row {
-                    TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace)) }
-                    TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both)) }
-                    TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip)) }
-                }
-            },
-            dismissButton = { TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel)) } },
-        )
+        is Dialog.ConflictPrompt -> ConflictPromptDialog(d, vm)
         is Dialog.Properties -> PropertiesDialog(d, s, vm::dismissDialog) { text, what -> vm.copyValue(text, what) }
         is Dialog.Connect -> ConnectDialog(vm, d.initial, s.savedServers, vm::dismissDialog)
         is Dialog.ConnectOneDrive -> ConnectOneDriveDialog(vm, s, d.reauthAccountId)
+        is Dialog.ConnectDropbox -> ConnectDropboxDialog(vm, s, d.reauthAccountId)
         is Dialog.SmbAuth -> SmbDialog(
             stringResource(R.string.dialog_smb_sign_in_title, d.host), stringResource(R.string.dialog_smb_sign_in_hint),
             d.host, d.user, d.domain, askAddress = false, confirm = stringResource(R.string.action_sign_in), onDismiss = vm::dismissDialog,
@@ -114,7 +150,38 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
         is Dialog.BatchRename -> BatchRenameDialog(d, vm::dismissDialog) { plan -> vm.batchRename(d.dir, plan) }
         Dialog.About -> AboutDialog(vm::dismissDialog)
         Dialog.DefaultHandler -> DefaultHandlerDialog(vm::dismissDialog)
+        is Dialog.Settings -> SettingsDialog(vm, s, d.initialSection)
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConflictPromptDialog(d: Dialog.ConflictPrompt, vm: BrowserViewModel) {
+    AlertDialog(
+        onDismissRequest = vm::dismissDialog,
+        title = {
+            Text(
+                if (d.names.size == 1) {
+                    stringResource(R.string.dialog_conflict_single_title, d.names[0])
+                } else {
+                    icuStringResource(R.string.dialog_conflict_many_plural, d.names.size)
+                },
+            )
+        },
+        text = { Text(stringResource(R.string.dialog_conflict_message)) },
+        confirmButton = {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
+                TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 1, softWrap = false) }
+                TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 1, softWrap = false) }
+                TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 1, softWrap = false) }
+            }
+        },
+    )
 }
 
 @Composable
@@ -143,50 +210,475 @@ private fun NameDialog(
     )
 }
 
+private val PROPERTIES_LABEL_WIDTH = 116.dp
+private const val PROPERTIES_STACK_WIDTH_THRESHOLD_DP = 380f
+private const val PROPERTIES_STACK_FONT_SCALE_THRESHOLD = 1.2f
+
+internal fun shouldStackPropertiesRows(availableWidthDp: Float, fontScale: Float): Boolean =
+    availableWidthDp < PROPERTIES_STACK_WIDTH_THRESHOLD_DP || fontScale > PROPERTIES_STACK_FONT_SCALE_THRESHOLD
+
+internal fun propertiesValueTextStyle(base: TextStyle, mono: Boolean): TextStyle =
+    if (mono) base.copy(fontFamily = FontFamily.Monospace, textDirection = TextDirection.Ltr) else base
+
+private val LocalPropertiesStacked = compositionLocalOf { false }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompressDialog(
+    d: Dialog.Compress,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, options: ZipCompressOptions) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val fr = remember { FocusRequester() }
+    var tf by remember(d.suggested) { mutableStateOf(TextFieldValue(d.suggested, TextRange(0, d.suggested.length))) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var level by remember { mutableStateOf(ZipCompressionLevel.Normal) }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var excludeHidden by remember { mutableStateOf(false) }
+
+    val passwordMismatch = password.isNotEmpty() && confirmPassword != password
+    val canConfirm = tf.text.isNotBlank() && !passwordMismatch
+    val submit = {
+        if (canConfirm) {
+            onConfirm(
+                tf.text,
+                ZipCompressOptions(
+                    level = level,
+                    password = password.ifEmpty { null },
+                    excludeHidden = excludeHidden,
+                ),
+            )
+        }
+    }
+
+    val levelLabel: @Composable (ZipCompressionLevel) -> String = { l ->
+        when (l) {
+            ZipCompressionLevel.None -> stringResource(R.string.compress_level_none)
+            ZipCompressionLevel.Fast -> stringResource(R.string.compress_level_fast)
+            ZipCompressionLevel.Normal -> stringResource(R.string.compress_level_normal)
+            ZipCompressionLevel.Maximum -> stringResource(R.string.compress_level_maximum)
+        }
+    }
+
+    val summaryParts = buildList {
+        if (level != ZipCompressionLevel.Normal) add(levelLabel(level))
+        if (password.isNotEmpty()) add("AES-256")
+        if (excludeHidden) add(stringResource(R.string.compress_exclude_hidden_label))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
+        title = { Text(stringResource(R.string.action_compress_to_zip)) },
+        text = {
+            DisableDialogAutofill()
+            DialogSecureFlag(enabled = password.isNotEmpty() || showPassword)
+            LaunchedEffect(Unit) { fr.requestFocus() }
+            val compressScroll = rememberScrollState()
+            Box(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(compressScroll),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = tf,
+                    onValueChange = { tf = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(fr),
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.compress_archive_name_label)) },
+                    suffix = { Text(".zip") },
+                    keyboardOptions = KeyboardOptions(imeAction = if (showAdvanced) ImeAction.Next else ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button) { showAdvanced = !showAdvanced }
+                        .focusRing(RoundedCornerShape(10.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Tune, null, Modifier.size(18.dp), tint = cs.primary)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            stringResource(R.string.compress_advanced_options),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = cs.primary,
+                        )
+                        if (!showAdvanced && summaryParts.isNotEmpty()) {
+                            Text(
+                                summaryParts.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Icon(
+                        if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = stringResource(if (showAdvanced) R.string.action_collapse else R.string.action_expand),
+                        modifier = Modifier.size(20.dp),
+                        tint = cs.onSurfaceVariant,
+                    )
+                }
+
+                if (showAdvanced) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            stringResource(R.string.compress_level_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            ZipCompressionLevel.entries.forEach { candidate ->
+                                FilterChip(
+                                    selected = candidate == level,
+                                    onClick = { level = candidate },
+                                    // Material 3's default FilterChip elevation applies 1.dp shadowElevation on hover
+                                    // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
+                                    // cutout to show a white inner rectangle surrounded by gray edges.
+                                    elevation = null,
+                                    label = { Text(levelLabel(candidate), maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+
+                        val togglePwLabel = stringResource(if (showPassword) R.string.action_hide_password else R.string.action_show_password)
+                        val visTransform = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
+                        val passwordTooLongFor7Zip = password.toByteArray(Charsets.UTF_8).size > 99
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                if (it.isEmpty()) confirmPassword = ""
+                            },
+                            modifier = Modifier.fillMaxWidth().semantics {
+                                contentDataType = ContentDataType.None
+                                isSensitiveData = true
+                            },
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.compress_password_optional_label)) },
+                            visualTransformation = visTransform,
+                            trailingIcon = {
+                                ActionTooltip(togglePwLabel) {
+                                    IconButton(
+                                        onClick = { showPassword = !showPassword },
+                                        modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                                    ) {
+                                        Icon(
+                                            if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            contentDescription = togglePwLabel,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            supportingText = {
+                                Text(
+                                    stringResource(
+                                        when {
+                                            password.isEmpty() -> R.string.compress_password_hint
+                                            passwordTooLongFor7Zip -> R.string.compress_password_7zip_note
+                                            else -> R.string.compress_password_aes_note
+                                        },
+                                    ),
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                                imeAction = if (password.isNotEmpty()) ImeAction.Next else ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                        )
+
+                        if (password.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it },
+                                modifier = Modifier.fillMaxWidth().semantics {
+                                    contentDataType = ContentDataType.None
+                                    isSensitiveData = true
+                                },
+                                singleLine = true,
+                                label = { Text(stringResource(R.string.compress_password_confirm_label)) },
+                                visualTransformation = visTransform,
+                                isError = confirmPassword.isNotEmpty() && passwordMismatch,
+                                supportingText = if (confirmPassword.isNotEmpty() && passwordMismatch) {
+                                    { Text(stringResource(R.string.compress_password_mismatch)) }
+                                } else null,
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { submit() }),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .toggleable(value = excludeHidden, role = Role.Checkbox, onValueChange = { excludeHidden = it })
+                                .focusRing(RoundedCornerShape(10.dp))
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Checkbox(checked = excludeHidden, onCheckedChange = null)
+                            Column(Modifier.weight(1f)) {
+                                Text(stringResource(R.string.compress_exclude_hidden_label), style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    stringResource(R.string.compress_exclude_hidden_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalScrollbar(compressScroll, Modifier.align(Alignment.CenterEnd), tag = "compressDialog")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = submit, enabled = canConfirm) {
+                Text(stringResource(R.string.action_compress))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ZipPasswordDialog(
+    d: Dialog.ZipPassword,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val fr = remember { FocusRequester() }
+    var password by remember(d.archivePath, d.targetInnerPath) { mutableStateOf("") }
+    var showPassword by remember(d.archivePath, d.targetInnerPath) { mutableStateOf(false) }
+
+    val submit = {
+        if (password.isNotEmpty() && !d.verifying) onSubmit(password)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        // Disable platform WRAP_CONTENT width to avoid Android's two-pass measureHierarchy loop
+        // oscillating CoreTextField's layoutResult on narrow portrait viewports (e.g. 360dp).
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            usePlatformDefaultWidth = false,
+        ),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 460.dp).fillMaxWidth(),
+        icon = { Icon(Icons.Outlined.Lock, null, Modifier.size(28.dp), tint = cs.primary) },
+        title = { Text(stringResource(R.string.dialog_zip_password_title)) },
+        text = {
+            DisableDialogAutofill()
+            LaunchedEffect(d.archivePath, d.targetInnerPath, d.error) { fr.requestFocus() }
+            val pwScroll = rememberScrollState()
+            Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(pwScroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    stringResource(R.string.dialog_zip_password_message, d.archiveName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                )
+                if (!d.targetInnerPath.isNullOrEmpty()) {
+                    Text(
+                        stringResource(R.string.dialog_zip_password_entry, d.targetInnerPath),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                val togglePwLabel = stringResource(if (showPassword) R.string.action_hide_password else R.string.action_show_password)
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(fr).semantics {
+                        contentDataType = ContentDataType.None
+                        isSensitiveData = true
+                    },
+                    singleLine = true,
+                    enabled = !d.verifying,
+                    label = { Text(stringResource(R.string.dialog_password_label)) },
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    isError = d.error != null,
+                    supportingText = {
+                        Text(d.error ?: stringResource(R.string.dialog_zip_password_session_note))
+                    },
+                    trailingIcon = {
+                        ActionTooltip(togglePwLabel) {
+                            IconButton(
+                                onClick = { showPassword = !showPassword },
+                                modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                            ) {
+                                Icon(
+                                    if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = togglePwLabel,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+            }
+            VerticalScrollbar(pwScroll, Modifier.align(Alignment.CenterEnd), tag = "zipPasswordDialog")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = submit, enabled = password.isNotEmpty() && !d.verifying) {
+                Text(stringResource(R.string.action_unlock))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
+/**
+ * Opts this dialog's isolated window out of Android Autofill (preventing autofill popups and
+ * "Save password?" offers) while keeping standard clipboard copy/paste fully intact.
+ */
+@Composable
+private fun DisableDialogAutofill() {
+    val view = LocalView.current
+    val autofillManager = LocalAutofillManager.current
+    SideEffect {
+        view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        view.rootView?.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    }
+    DisposableEffect(view, autofillManager) {
+        view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        view.rootView?.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        autofillManager?.cancel()
+        onDispose {
+            autofillManager?.cancel()
+        }
+    }
+}
+
+/**
+ * Toggles [WindowManager.LayoutParams.FLAG_SECURE] directly on this dialog's [android.view.Window]
+ * without mutating [DialogProperties.securePolicy], avoiding dialog window recreation or IME
+ * interruption while the user types a password.
+ */
+@Composable
+private fun DialogSecureFlag(enabled: Boolean) {
+    val view = LocalView.current
+    LaunchedEffect(view, enabled) {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+    DisposableEffect(view) {
+        onDispose {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+}
+
 @Composable
 private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () -> Unit, onCopy: (text: String, what: String) -> Unit) {
     val e = d.entries
     AlertDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         title = { Text(if (e.size == 1) e[0].name else formatItemCount(e.size)) },
         text = {
-            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (e.size == 1) {
-                    val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.localizedDisplayPath(e[0].path, "/") else e[0].path
-                    val pathLabel = stringResource(R.string.prop_label_path)
-                    Row2(stringResource(R.string.prop_label_name), e[0].name)
-                    Row2(stringResource(R.string.prop_label_kind), e[0].localizedTypeLabel())
-                    Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
-                    Row2(stringResource(R.string.prop_label_modified), formatDateFull(e[0].modified))
-                }
-                Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
-                d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
-                if (e.size > 1) Row2(
-                    stringResource(R.string.properties_contains_label),
-                    stringResource(
-                        R.string.properties_contains_format,
-                        icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
-                        icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
-                    ),
-                )
-                d.posix?.let { p ->
-                    Text("POSIX", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
-                    Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
-                    Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
-                    Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
-                }
-                d.space?.let { sp ->
-                    Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
-                }
-                if (d.checksums != null || d.hashProgress != null) {
-                    Text(stringResource(R.string.properties_checksums_section), Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    d.checksums?.let { c ->
-                        Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
-                        Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+            val fontScale = LocalDensity.current.fontScale
+            val propScroll = rememberScrollState()
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
+                CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(propScroll),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (e.size == 1) {
+                            Row2(stringResource(R.string.properties_name_label), e[0].name)
+                            Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())
+                            Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
+                        }
+                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
+                        d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
+                        if (e.size > 1) Row2(
+                            stringResource(R.string.properties_contains_label),
+                            stringResource(
+                                R.string.properties_contains_format,
+                                icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
+                                icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
+                            ),
+                        )
+                        d.space?.let { sp ->
+                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
+                        }
+                        if (e.size == 1) {
+                            val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
+                            val pathLabel = stringResource(R.string.properties_path_label)
+                            Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
+                        }
+                        d.posix?.let { p ->
+                            PropertiesSectionHeader(stringResource(R.string.properties_posix_section))
+                            Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
+                            Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
+                            Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
+                            Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
+                        }
+                        if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
+                            MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
+                        }
+                        if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
+                            ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
+                        }
+                        if (d.apkLoading || d.apkInfo != null || d.apkError != null) {
+                            ApkPropertiesSection(d.apkInfo, d.apkLoading, d.apkError, onCopy)
+                        }
+                        if (d.checksums != null || d.hashProgress != null) {
+                            PropertiesSectionHeader(stringResource(R.string.properties_checksums_section))
+                            d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            d.checksums?.let { c ->
+                                Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
+                                Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+                            }
+                        }
                     }
+                    VerticalScrollbar(propScroll, Modifier.align(Alignment.CenterEnd), tag = "propertiesDialog")
                 }
             }
         },
@@ -195,13 +687,317 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
 }
 
 @Composable
-private fun Row2(label: String, value: String, mono: Boolean = false, onCopy: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.width(96.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {
-            Text(value, style = MaterialTheme.typography.bodyMedium, fontFamily = if (mono) FontFamily.Monospace else null)
+private fun PropertiesSectionHeader(
+    title: String,
+    copyDescription: String? = null,
+    onCopy: (() -> Unit)? = null,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        androidx.compose.material3.HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        )
+        if (onCopy != null && copyDescription != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    title,
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                ActionTooltip(copyDescription) {
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, copyDescription, Modifier.size(16.dp))
+                    }
+                }
+            }
+        } else {
+            Text(
+                title,
+                Modifier.padding(top = 12.dp, bottom = 4.dp).semantics { heading() },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
-        if (onCopy != null) IconButton(onCopy, Modifier.size(32.dp)) { Icon(Icons.Outlined.ContentCopy, stringResource(R.string.prop_copy_label, label), Modifier.size(16.dp)) }
+    }
+}
+
+@Composable
+private fun MediaPropertiesSection(
+    info: MediaInfo?,
+    loading: Boolean,
+    error: String?,
+    onCopy: (text: String, what: String) -> Unit,
+) {
+    val sectionTitle = stringResource(R.string.properties_media_section)
+    PropertiesSectionHeader(
+        title = sectionTitle,
+        copyDescription = if (info != null) stringResource(R.string.properties_media_copy) else null,
+        onCopy = if (info != null) {
+            { onCopy(MediaFormatters.formatSummary(info), sectionTitle) }
+        } else {
+            null
+        },
+    )
+    if (loading) {
+        Text(stringResource(R.string.properties_media_inspecting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (error != null) {
+        Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (info == null) return
+
+    info.container?.let { Row2(stringResource(R.string.properties_media_container_label), it) }
+    info.durationUs?.let { Row2(stringResource(R.string.properties_media_duration_label), MediaFormatters.formatDuration(it), mono = true) }
+    info.overallBitrateBps?.let { Row2(stringResource(R.string.properties_media_bitrate_label), MediaFormatters.formatBitrate(it), mono = true) }
+
+    val videoHeading = stringResource(R.string.properties_media_video_heading)
+    info.videoTracks.forEachIndexed { idx, v ->
+        val sub = if (info.videoTracks.size > 1) "$videoHeading #${idx + 1}" else videoHeading
+        Text(sub, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row2(stringResource(R.string.properties_media_codec_label), MediaFormatters.formatCodec(v.codec, v.codecProfile), mono = true)
+        if (v.width != null && v.height != null) {
+            Row2(
+                stringResource(R.string.properties_media_resolution_label),
+                MediaFormatters.formatResolution(v.width, v.height, v.rotationDegrees, v.pixelAspectRatio),
+                mono = true,
+            )
+        }
+        v.frameRate?.let { Row2(stringResource(R.string.properties_media_framerate_label), MediaFormatters.formatFrameRate(it), mono = true) }
+        v.bitrateBps?.let { Row2(stringResource(R.string.properties_media_bitrate_label), MediaFormatters.formatBitrate(it), mono = true) }
+        MediaFormatters.formatColorSummary(v)?.let { Row2(stringResource(R.string.properties_media_color_label), it) }
+    }
+
+    val audioHeading = stringResource(R.string.properties_media_audio_heading)
+    info.audioTracks.forEachIndexed { idx, a ->
+        val sub = if (info.audioTracks.size > 1) "$audioHeading #${idx + 1}" else audioHeading
+        Text(sub, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row2(stringResource(R.string.properties_media_codec_label), MediaFormatters.formatCodec(a.codec, a.codecProfile), mono = true)
+        a.channelCount?.let { Row2(stringResource(R.string.properties_media_channels_label), MediaFormatters.formatChannels(it)) }
+        a.sampleRateHz?.let { Row2(stringResource(R.string.properties_media_samplerate_label), MediaFormatters.formatSampleRate(it), mono = true) }
+        a.bitDepth?.let { Row2(stringResource(R.string.properties_media_bitdepth_label), "$it-bit", mono = true) }
+        a.bitrateBps?.let { Row2(stringResource(R.string.properties_media_bitrate_label), MediaFormatters.formatBitrate(it), mono = true) }
+        a.language?.let { Row2(stringResource(R.string.properties_media_language_label), it) }
+    }
+
+    if (info.subtitleTracks.isNotEmpty()) {
+        val subs = info.subtitleTracks.joinToString(", ") { s ->
+            val name = listOfNotNull(s.language, s.label).firstOrNull()
+            if (name != null) "$name (${s.codec})" else s.codec
+        }
+        Row2(stringResource(R.string.properties_media_subtitles_label), subs)
+    }
+
+    info.tags?.let { t ->
+        Text(stringResource(R.string.properties_media_tags_heading), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        t.title?.let { Row2(stringResource(R.string.properties_media_title_label), it) }
+        t.artist?.let { Row2(stringResource(R.string.properties_media_artist_label), it) }
+        t.album?.let { Row2(stringResource(R.string.properties_media_album_label), it) }
+        t.year?.let { Row2(stringResource(R.string.properties_media_year_label), it, mono = true) }
+        t.genre?.let { Row2(stringResource(R.string.properties_media_genre_label), it) }
+        t.encoder?.let { Row2(stringResource(R.string.properties_media_encoder_label), it, mono = true) }
+    }
+}
+
+@Composable
+private fun ImagePropertiesSection(
+    info: ImageInfo?,
+    loading: Boolean,
+    error: String?,
+    onCopy: (text: String, what: String) -> Unit,
+) {
+    val sectionTitle = stringResource(R.string.properties_image_section)
+    PropertiesSectionHeader(
+        title = sectionTitle,
+        copyDescription = if (info != null) stringResource(R.string.properties_image_copy) else null,
+        onCopy = if (info != null) {
+            { onCopy(ImageFormatters.formatSummary(info), sectionTitle) }
+        } else {
+            null
+        },
+    )
+    if (loading) {
+        Text(stringResource(R.string.properties_image_inspecting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (error != null) {
+        Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (info == null) return
+
+    if (info.width != null && info.height != null) {
+        Row2(stringResource(R.string.properties_image_dimensions_label), ImageFormatters.formatDimensions(info.width, info.height), mono = true)
+    }
+    info.orientation?.let { Row2(stringResource(R.string.properties_image_orientation_label), it) }
+    info.colorSpace?.let { Row2(stringResource(R.string.properties_image_colorspace_label), it) }
+    info.dateTaken?.let { Row2(stringResource(R.string.properties_image_date_taken_label), it, mono = true) }
+    info.camera?.let { Row2(stringResource(R.string.properties_image_camera_label), it) }
+    info.lens?.let { Row2(stringResource(R.string.properties_image_lens_label), it) }
+    info.software?.let { Row2(stringResource(R.string.properties_image_software_label), it) }
+    info.aperture?.let { Row2(stringResource(R.string.properties_image_aperture_label), it, mono = true) }
+    info.shutterSpeed?.let { Row2(stringResource(R.string.properties_image_shutter_label), it, mono = true) }
+    info.iso?.let { Row2(stringResource(R.string.properties_image_iso_label), it, mono = true) }
+    info.focalLength?.let { Row2(stringResource(R.string.properties_image_focal_label), it, mono = true) }
+    info.exposureBias?.let { Row2(stringResource(R.string.properties_image_exposure_bias_label), it, mono = true) }
+    info.exposureProgram?.let { Row2(stringResource(R.string.properties_image_exposure_program_label), it) }
+    info.meteringMode?.let { Row2(stringResource(R.string.properties_image_metering_label), it) }
+    info.flash?.let { Row2(stringResource(R.string.properties_image_flash_label), it) }
+    info.whiteBalance?.let { Row2(stringResource(R.string.properties_image_white_balance_label), it) }
+    info.location?.let { loc ->
+        val label = stringResource(R.string.properties_image_location_label)
+        Row2(label, loc, mono = true) { onCopy(loc, label) }
+    }
+    info.altitude?.let { Row2(stringResource(R.string.properties_image_altitude_label), it, mono = true) }
+    info.artist?.let { Row2(stringResource(R.string.properties_image_artist_label), it) }
+    info.copyright?.let { Row2(stringResource(R.string.properties_image_copyright_label), it) }
+    info.description?.let { Row2(stringResource(R.string.properties_image_description_label), it) }
+}
+
+@Composable
+private fun ApkPropertiesSection(
+    info: ApkInfo?,
+    loading: Boolean,
+    error: String?,
+    onCopy: (text: String, what: String) -> Unit,
+) {
+    val sectionTitle = stringResource(R.string.properties_apk_section)
+    PropertiesSectionHeader(
+        title = sectionTitle,
+        copyDescription = if (info != null) stringResource(R.string.properties_apk_copy) else null,
+        onCopy = if (info != null) {
+            { onCopy(ApkFormatters.formatSummary(info), sectionTitle) }
+        } else {
+            null
+        },
+    )
+    if (loading) {
+        Text(stringResource(R.string.properties_apk_inspecting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (error != null) {
+        Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (info == null) return
+
+    info.appName?.let { Row2(stringResource(R.string.properties_apk_app_label), it) }
+    ApkFormatters.formatVersion(info.versionName, info.versionCode)?.let {
+        Row2(stringResource(R.string.properties_apk_version_label), it, mono = true)
+    }
+    ApkFormatters.formatSdk(info.targetSdk)?.let {
+        Row2(stringResource(R.string.properties_apk_target_sdk_label), it, mono = true)
+    }
+    ApkFormatters.formatSdk(info.minSdk)?.let {
+        Row2(stringResource(R.string.properties_apk_min_sdk_label), it, mono = true)
+    }
+    ApkFormatters.formatAbis(info.supportedAbis, info.zipInspected, info.zipTruncated)?.let {
+        Row2(stringResource(R.string.properties_apk_abis_label), it, mono = true)
+    }
+    if (info.signatureStatus == ApkSignatureStatus.LegacyV1JarOnly) {
+        Row2(stringResource(R.string.properties_apk_signature_label), stringResource(R.string.properties_apk_legacy_v1))
+    } else if (info.certificates.isEmpty() && info.signatureStatus == ApkSignatureStatus.UnsignedOrUnverified) {
+        Row2(stringResource(R.string.properties_apk_signature_label), stringResource(R.string.properties_apk_unsigned))
+    }
+    info.packageName?.let { pkg ->
+        val label = stringResource(R.string.properties_apk_package_label)
+        Row2(label, pkg, mono = true) { onCopy(pkg, label) }
+    }
+    if (info.certificates.isNotEmpty()) {
+        val multiCert = info.certificates.size > 1
+        info.certificates.forEachIndexed { idx, cert ->
+            val certLabel = if (multiCert) {
+                stringResource(R.string.properties_apk_cert_sha256_indexed_label, idx + 1)
+            } else {
+                stringResource(R.string.properties_apk_cert_sha256_label)
+            }
+            Row2(certLabel, cert.sha256Fingerprint, mono = true) { onCopy(cert.sha256Fingerprint, certLabel) }
+            cert.subject?.let { subj ->
+                val signerLabel = if (multiCert) {
+                    stringResource(R.string.properties_apk_signer_indexed_label, idx + 1)
+                } else {
+                    stringResource(R.string.properties_apk_signer_label)
+                }
+                Row2(signerLabel, subj, mono = true) { onCopy(subj, signerLabel) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Row2(label: String, value: String, mono: Boolean = false, onCopy: (() -> Unit)? = null) {
+    if (onCopy != null) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    androidx.compose.foundation.text.selection.SelectionContainer(
+                        Modifier.weight(1f).padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                    ) {
+                        Text(
+                            value,
+                            style = propertiesValueTextStyle(MaterialTheme.typography.bodySmall, mono),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    val copyLabel = stringResource(R.string.properties_copy_field, label)
+                    ActionTooltip(copyLabel) {
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, copyLabel, Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    val valueStyle = propertiesValueTextStyle(MaterialTheme.typography.bodyMedium, mono)
+    if (LocalPropertiesStacked.current) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            androidx.compose.foundation.text.selection.SelectionContainer(Modifier.fillMaxWidth()) {
+                Text(value, style = valueStyle)
+            }
+        }
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            label,
+            Modifier.width(PROPERTIES_LABEL_WIDTH),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {
+            Text(value, style = valueStyle)
+        }
     }
 }
 
@@ -222,7 +1018,7 @@ private fun SmbDialog(
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (askAddress) OutlinedTextField(
                     address, { address = it }, Modifier.fillMaxWidth().focusRequester(fr), singleLine = true, label = { Text(stringResource(R.string.dialog_server_address_label)) },
@@ -242,7 +1038,7 @@ private fun SmbDialog(
                     domain, { domain = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.dialog_domain_optional_label)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { go() }),
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { rememberPw = !rememberPw }, verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(rememberPw, { rememberPw = it })
                     Text(stringResource(R.string.dialog_remember_password), style = MaterialTheme.typography.bodyMedium)
                 }
@@ -253,45 +1049,61 @@ private fun SmbDialog(
     )
 }
 
-private val shortcuts = listOf(
-    R.string.shortcuts_group_tabs to listOf(
-        R.string.shortcuts_new_tab to "Ctrl+T", R.string.shortcuts_close_tab to "Ctrl+W", R.string.shortcuts_next_prev_tab to "Ctrl+Tab / Ctrl+Shift+Tab",
-        R.string.shortcuts_goto_tab to "Alt+1 … Alt+9", R.string.shortcuts_reopen_tab to "Ctrl+Shift+T", R.string.shortcuts_open_in_new_tab to "Ctrl+Enter / middle-click",
-        R.string.shortcuts_command_palette to "Ctrl+K", R.string.action_new_window to "Ctrl+N",
-    ),
-    R.string.shortcuts_group_navigate to listOf(
-        R.string.shortcuts_back_forward to "Alt+← / Alt+→ or Backspace", R.string.shortcuts_up_one_level to "Alt+↑", R.string.action_open to "Enter / double-click", R.string.shortcuts_quick_look to "Space",
-        R.string.shortcuts_address_bar to "Ctrl+L or Alt+D", R.string.shortcuts_search to "Ctrl+F or Ctrl+E", R.string.action_refresh to "F5 / Ctrl+R", R.string.shortcuts_connect_server to "Ctrl+Shift+K",
-    ),
-    R.string.shortcuts_group_select_edit to listOf(
-        R.string.shortcuts_select_all_invert_none to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", R.string.shortcuts_extend_selection to "Shift+↑↓←→ / Shift+click", R.string.shortcuts_toggle_item to "Ctrl+click / Ctrl+Space",
-        R.string.shortcuts_cut_copy_paste to "Ctrl+X / Ctrl+C / Ctrl+V", R.string.shortcuts_undo_redo to "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z", R.string.action_duplicate to "Ctrl+D",
-        R.string.shortcuts_rename_batch to "F2 / Ctrl+Shift+R", R.string.action_copy_path to "Ctrl+Shift+C",
-        R.string.shortcuts_delete_perm to "Del / Shift+Del", R.string.shortcuts_new_folder_file to "Ctrl+Shift+N / Ctrl+Shift+M", R.string.action_properties to "Ctrl+I / Alt+Enter",
-    ),
-    R.string.shortcuts_group_view to listOf(
-        R.string.shortcuts_view_modes to "Ctrl+1 / Ctrl+2 / Ctrl+3", R.string.shortcuts_zoom_grid to "Ctrl+scroll", R.string.shortcuts_hidden_files to "Ctrl+H",
-        R.string.shortcuts_pin_unpin to "Ctrl+B", R.string.shortcuts_sidebar to "Ctrl+\\", R.string.details_pane_title to "Alt+P",
-        R.string.shortcuts_locate_in_tree to "Alt+Shift+L", R.string.shortcuts_ui_zoom to "Ctrl+= / Ctrl+- / Ctrl+0", R.string.shortcuts_this_help to "F1",
-    ),
-    R.string.shortcuts_group_dual_pane to listOf(
-        R.string.shortcuts_toggle_dual_pane to "Ctrl+4 / F3", R.string.shortcuts_switch_active_pane to "Tab", R.string.shortcuts_copy_move_other_pane to "F5 / F6",
-    ),
-)
+@Composable
+private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
+    val addressBarLabel = stringResource(R.string.shortcut_address_bar)
+    val autocompleteLabel = stringResource(R.string.shortcut_autocomplete_address)
+    return listOf(
+        "Tabs & windows" to listOf(
+            "New tab" to "Ctrl+T", "Close tab" to "Ctrl+W", "Next / previous tab" to "Ctrl+Tab / Ctrl+Shift+Tab",
+            "Move tab left / right" to "Ctrl+Shift+PgUp / PgDn", "Go to tab 1–9" to "Alt+1 … Alt+9",
+            "Reopen closed tab" to "Ctrl+Shift+T", "Open folder in new tab" to "Ctrl+Enter / middle-click",
+            "Move tab to new window" to "Alt+Shift+N", "Command palette" to "Ctrl+K", "Settings" to "Ctrl+,", "New window" to "Ctrl+N",
+        ),
+        "Navigate" to listOf(
+            "Back / forward" to "Alt+← / Alt+→ or Backspace", "Up one level" to "Alt+↑", "Open" to "Enter / double-click", "Quick Look preview" to "Space",
+            addressBarLabel to "Ctrl+L or Alt+D", autocompleteLabel to "↑↓ / Tab / → / Enter",
+            "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
+        ),
+        "Quick Look" to listOf(
+            "Open / close Quick Look" to "Space / Esc",
+            "Previous / next item" to "← → ↑ ↓",
+            "Play / pause media or GIF" to "K / P",
+            "Rewind / fast-forward 10s" to "J / L or Shift+← / Shift+→",
+            "Mute / unmute audio" to "M",
+        ),
+        "Select & edit" to listOf(
+            "Select all / invert / none" to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", "Extend selection" to "Shift+↑↓←→ / Shift+click", "Toggle item" to "Ctrl+click / Ctrl+Space",
+            "Cut / copy / paste" to "Ctrl+X / Ctrl+C / Ctrl+V", "Undo / redo" to "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z", "Duplicate" to "Ctrl+D",
+            "Rename / batch rename" to "F2 / Ctrl+Shift+R", "Copy path" to "Ctrl+Shift+C",
+            "Delete / delete permanently" to "Del / Shift+Del", "New folder / text file" to "Ctrl+Shift+N / Ctrl+Shift+M", "Properties" to "Ctrl+I / Alt+Enter",
+        ),
+        "View" to listOf(
+            "Details / grid / columns" to "Ctrl+1 / Ctrl+2 / Ctrl+3", "Zoom grid" to "Ctrl+scroll", "Hidden files" to "Ctrl+H",
+            "Pin / unpin folder" to "Ctrl+B", "Sidebar" to "Ctrl+\\", "Details pane" to "Alt+P",
+            "Locate folder in tree" to "Alt+Shift+L", "Interface zoom in / out / reset" to "Ctrl+= / Ctrl+- / Ctrl+0", "This help" to "F1",
+        ),
+        "Dual pane" to listOf(
+            "Toggle dual pane" to "Ctrl+4 / F3", "Switch active pane" to "Tab", "Copy / move to other pane" to "F5 / F6",
+        ),
+    )
+}
 
 @Composable
 private fun ShortcutsDialog(onDismiss: () -> Unit) {
+    val groups = shortcutGroups()
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text(stringResource(R.string.shortcuts_dialog_title)) },
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+        onDismissRequest = onDismiss, title = { Text("Keyboard & trackpad shortcuts") },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                shortcuts.forEach { (groupRes, items) ->
-                    Text(stringResource(groupRes), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    items.forEach { (aRes, k) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                            Text(stringResource(aRes), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Text(k, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                groups.forEach { (group, items) ->
+                    Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    items.forEach { (a, k) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text(k, Modifier.widthIn(max = 180.dp), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
                         }
                     }
                 }
@@ -309,17 +1121,17 @@ private enum class RenameMode(@param:androidx.annotation.StringRes val labelRes:
     Numbered(R.string.batch_rename_mode_numbered),
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onApply: (List<RenamePlan>) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val defaultBase = stringResource(R.string.kind_file)
     var mode by remember { mutableStateOf(RenameMode.FindReplace) }
     var find by remember { mutableStateOf("") }
     var replace by remember { mutableStateOf("") }
     var matchCase by remember { mutableStateOf(false) }
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf(FsPath.name(d.dir).ifEmpty { defaultBase }) }
+    var base by remember { mutableStateOf(FsPath.name(d.dir).ifEmpty { "File" }) }
     var start by remember { mutableStateOf("1") }
     val rule = when (mode) {
         RenameMode.FindReplace -> RenameRule.FindReplace(find, replace, matchCase)
@@ -331,64 +1143,90 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
     val changes = plan.count { it.changed }
     AlertDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(icuStringResource(R.string.batch_rename_dialog_title_plural, d.items.size)) },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        title = { Text(if (d.items.size == 1) "Rename 1 item" else "Batch rename ${d.items.size} items") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RenameMode.entries.forEach { m -> FilterChip(m == mode, { mode = m }, label = { Text(stringResource(m.labelRes)) }) }
-                }
-                when (mode) {
-                    RenameMode.FindReplace -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(find, { find = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_find_label)) })
-                            OutlinedTextField(replace, { replace = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_replace_label)) })
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(matchCase, { matchCase = it })
-                            Text(stringResource(R.string.batch_rename_match_case), style = MaterialTheme.typography.bodyMedium)
+            val stackFields = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RenameMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = m == mode,
+                                onClick = { mode = m },
+                                elevation = null,
+                                label = { Text(stringResource(m.labelRes), maxLines = 1, softWrap = false) },
+                            )
                         }
                     }
-                    RenameMode.Affix -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(prefix, { prefix = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_prefix_label)) })
-                        OutlinedTextField(suffix, { suffix = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_suffix_label)) })
-                    }
-                    RenameMode.Numbered -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(base, { base = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_base_name_label)) })
-                        OutlinedTextField(
-                            start, { v -> start = v.filter { it.isDigit() }.take(6) }, Modifier.width(120.dp), singleLine = true,
-                            label = { Text(stringResource(R.string.batch_rename_start_num_label)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        )
-                    }
-                }
-                Text(
-                    when {
-                        conflicts > 0 -> icuStringResource(R.string.batch_rename_conflicts_plural, conflicts)
-                        changes == 0 -> stringResource(R.string.batch_rename_no_changes)
-                        else -> icuStringResource(R.string.batch_rename_changes_plural, changes)
-                    },
-                    style = MaterialTheme.typography.labelLarge, color = if (conflicts > 0) cs.error else cs.onSurfaceVariant,
-                )
-                Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp).padding(vertical = 4.dp)) {
-                        items(plan) { p ->
-                            val bad = p.conflict != null
-                            val conflictText = p.conflict?.let { localizeRenameConflict(it) }
-                            Row(
-                                Modifier.fillMaxWidth().background(if (bad) cs.errorContainer else Color.Transparent).padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(p.old, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else cs.onSurfaceVariant)
-                                Text("→", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                                Text(
-                                    p.new + (conflictText?.let { "  ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else if (p.changed) cs.onSurface else cs.onSurfaceVariant,
+                    when (mode) {
+                        RenameMode.FindReplace -> {
+                            if (stackFields) {
+                                OutlinedTextField(find, { find = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.batch_rename_find_label)) })
+                                OutlinedTextField(replace, { replace = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.batch_rename_replace_label)) })
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(find, { find = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_find_label)) })
+                                    OutlinedTextField(replace, { replace = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_replace_label)) })
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().clickable { matchCase = !matchCase }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(matchCase, { matchCase = it })
+                                Text(stringResource(R.string.batch_rename_match_case), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        RenameMode.Affix -> if (stackFields) {
+                            OutlinedTextField(prefix, { prefix = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.batch_rename_prefix_label)) })
+                            OutlinedTextField(suffix, { suffix = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.batch_rename_suffix_label)) })
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(prefix, { prefix = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_prefix_label)) })
+                                OutlinedTextField(suffix, { suffix = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_suffix_label)) })
+                            }
+                        }
+                        RenameMode.Numbered -> if (stackFields) {
+                            OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.batch_rename_base_name_label)) })
+                            OutlinedTextField(
+                                start, { v -> start = v.filter { it.isDigit() }.take(6) }, Modifier.fillMaxWidth(), singleLine = true,
+                                label = { Text(stringResource(R.string.batch_rename_start_num_label)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(base, { base = it }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.batch_rename_base_name_label)) })
+                                OutlinedTextField(
+                                    start, { v -> start = v.filter { it.isDigit() }.take(6) }, Modifier.width(120.dp), singleLine = true,
+                                    label = { Text(stringResource(R.string.batch_rename_start_num_label)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 )
                             }
                         }
                     }
+                    Text(
+                        when {
+                            conflicts > 0 -> icuStringResource(R.string.batch_rename_conflicts_plural, conflicts)
+                            changes == 0 -> stringResource(R.string.batch_rename_no_changes)
+                            else -> icuStringResource(R.string.batch_rename_changes_plural, changes)
+                        },
+                        style = MaterialTheme.typography.labelLarge, color = if (conflicts > 0) cs.error else cs.onSurfaceVariant,
+                    )
+                    Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp).padding(vertical = 4.dp)) {
+                            items(plan) { p ->
+                                val bad = p.conflict != null
+                                Row(
+                                    Modifier.fillMaxWidth().background(if (bad) cs.errorContainer else Color.Transparent).padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(p.old, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else cs.onSurfaceVariant)
+                                    Text("→", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                                    Text(
+                                        p.new + (p.conflict?.let { "  ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else if (p.changed) cs.onSurface else cs.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            }
         },
         confirmButton = { TextButton({ onApply(plan) }, enabled = conflicts == 0 && changes > 0) { Text(stringResource(R.string.action_apply)) } },
         dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_cancel)) } },
@@ -435,7 +1273,7 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
                             if (isDrive) {
                                 stringResource(R.string.saf_tip_drive_why_body)
                             } else {
-                                stringResource(R.string.saf_tip_generic_why_body)
+                                "In the file picker, open any folder inside your Drive or storage (e.g. Work, Documents, or create a new folder).\n\nAndroid blocks selecting the top-level root (\"My Drive\") for privacy, but any subfolder is fully allowed."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
@@ -471,7 +1309,7 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
+                Text("Cancel")
             }
         },
     )
@@ -482,7 +1320,6 @@ private fun AboutDialog(onDismiss: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val cs = MaterialTheme.colorScheme
     var showLicenses by remember { mutableStateOf(false) }
-    val unavailMsg = stringResource(R.string.about_notices_unavailable)
     val versionName = remember(ctx) {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()?.takeIf { it.isNotBlank() }
     }
@@ -491,27 +1328,28 @@ private fun AboutDialog(onDismiss: () -> Unit) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     ctx.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() }
-                }.getOrDefault(unavailMsg)
+                }.getOrDefault("Open-source notices unavailable.")
             }
         }
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(stringResource(if (showLicenses) R.string.about_licenses_title else R.string.about_dialog_title)) },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+        title = { Text(if (showLicenses) "Open-source licenses" else "About Wayfinder") },
         text = {
             if (!showLicenses) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     // The version line is left out if the installed version can't be read.
-                    if (versionName != null) Text(stringResource(R.string.about_version_format, versionName), style = MaterialTheme.typography.titleSmall, color = cs.primary)
+                    if (versionName != null) Text("Version $versionName", style = MaterialTheme.typography.titleSmall, color = cs.primary)
                     Text(
-                        stringResource(R.string.about_description),
+                        "Desktop-class file manager for Android laptops and tablets with multi-tab browsing, dual-pane transfers, archive support, and SMB / WebDAV / FTP networking.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurface,
                     )
                     Text(
-                        stringResource(R.string.about_copyright),
+                        "Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -520,7 +1358,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                 Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
                         Text(
-                            text = noticesText ?: stringResource(R.string.about_loading_notices),
+                            text = noticesText ?: "Loading notices…",
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
@@ -532,15 +1370,16 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         },
         dismissButton = {
             TextButton(onClick = { showLicenses = !showLicenses }) {
-                Text(stringResource(if (showLicenses) R.string.nav_back else R.string.about_licenses_title))
+                Text(if (showLicenses) "Back" else "Open-source licenses")
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -572,7 +1411,8 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 600.dp).fillMaxWidth(),
         title = { Text(stringResource(R.string.default_handler_title)) },
         text = {
             Column(
@@ -596,6 +1436,13 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurface,
                         )
+                        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp), color = cs.outlineVariant)
+                        Text(stringResource(R.string.default_handler_picker_note_title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                        Text(
+                            stringResource(R.string.default_handler_picker_note_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                        )
                     }
                 }
                 Surface(
@@ -606,10 +1453,10 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Outlined.Info, null, Modifier.size(18.dp), tint = cs.primary)
-                            Text(stringResource(R.string.default_handler_howto_title), style = MaterialTheme.typography.titleSmall, color = cs.primary)
+                            Text(stringResource(R.string.default_handler_steps_title), style = MaterialTheme.typography.titleSmall, color = cs.primary)
                         }
                         Text(
-                            stringResource(R.string.default_handler_howto_body),
+                            stringResource(R.string.default_handler_steps_body),
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
@@ -618,18 +1465,49 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.material3.OutlinedButton(onClick = { onDismiss(); triggerOpenWithPrompt() }) {
-                    Text(stringResource(R.string.default_handler_test_prompt))
+            @OptIn(ExperimentalLayoutApi::class)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth < 475.dp) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { onDismiss(); openAppDefaultSettings() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { onDismiss(); triggerOpenWithPrompt() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1)
+                        }
+                        OutlinedButton(onClick = { onDismiss(); triggerOpenWithPrompt() }) {
+                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1)
+                        }
+                        Button(onClick = { onDismiss(); openAppDefaultSettings() }) {
+                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1)
+                        }
+                    }
                 }
-                Button(onClick = { onDismiss(); openAppDefaultSettings() }) {
-                    Text(stringResource(R.string.default_handler_app_settings))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.default_handler_not_now))
             }
         },
     )

@@ -14,6 +14,8 @@ import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.MimeFilter
 import com.droid.wayfinder.data.ModifiedRange
 import com.droid.wayfinder.data.Protocol
+import com.droid.wayfinder.data.RecentFiles
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.RenameItem
 import com.droid.wayfinder.data.RenameRule
@@ -119,6 +121,21 @@ class ParserFuzzTest {
         FsPath.parseServerInput(p)
     }
 
+    /**
+     * Resolves `.` and `..` the way canonicalPath does for paths that don't exist, without the host file system
+     * (macOS throws "File name too long" past 255-byte names and 1,024-byte paths) or java.nio (which rejects
+     * lone surrogates that java.io.File accepts).
+     */
+    private fun lexicalNormalize(path: String): String {
+        val out = ArrayDeque<String>()
+        for (seg in path.split('/')) when (seg) {
+            "", "." -> Unit
+            ".." -> out.removeLastOrNull()
+            else -> out.addLast(seg)
+        }
+        return out.joinToString("/", prefix = "/")
+    }
+
     @Test
     fun childOfSafeNameStaysInside() = k.run("FsPath.child", 30_000, { r -> k.input(r, 30) }, k.corpus) { name ->
         val dir = "/storage/emulated/0/Download"
@@ -126,7 +143,7 @@ class ParserFuzzTest {
             val c = FsPath.child(dir, name)
             assertEquals(dir, FsPath.parent(c))
             assertTrue(FsPath.isWithin(dir, c))
-            assertEquals(File(dir).canonicalFile, File(c).canonicalFile.parentFile)
+            assertEquals(File(dir), File(lexicalNormalize(c)).parentFile)
         }
         val err = FsPath.nameError(name)
         if (err == null) {
@@ -146,7 +163,7 @@ class ParserFuzzTest {
             val segs = rel.split('/')
             assertTrue(segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH)
             assertTrue("segments: ${k.escape(rel)}", segs.all { FsPath.isSafeName(it) && !it.contains('\\') })
-            val target = File(base, rel).canonicalPath
+            val target = lexicalNormalize(File(base, rel).path)
             assertTrue("escapes: ${k.escape(rel)}", target.startsWith(base.path + "/"))
         }
     }
@@ -282,7 +299,42 @@ class ParserFuzzTest {
         val tz = TimeZone.getTimeZone(listOf("UTC", "Pacific/Kiritimati", "America/St_Johns", "Asia/Kathmandu").random(Random(now)))
         f.matches(e, now, tz)
         f.modified.since(now, tz)
+        RecentsFilter(f.category, f.modified).matches(e, now, tz)
         Calendar.getInstance() // touch
+    }
+
+    @Test
+    fun mediaStorePathGuard() = k.run(
+        "RecentFiles.isSafeMediaStorePath",
+        30_000,
+        { r ->
+            val prefix = listOf("", "/storage/emulated/0/", "/storage/emulated/10/", "/mnt/usb/", "/").random(r)
+            prefix + k.input(r, 40)
+        },
+        k.corpus + listOf(
+            "/storage/emulated/10/../etc/passwd",
+            "/storage/emulated/10/Antigravity/build/out.apk",
+            "/storage/emulated/10/.hidden/secret.jpg",
+            "/storage/emulated/10/Android/data/com.x/a.png",
+            "/storage/emulated/10/android/data/com.x/a.png",
+            "/storage/emulated/10/ANDROID/obb/com.x/main.obb",
+            "/data/data/com.droid.wayfinder/shared_prefs/s.xml",
+            "/storage/emulated/10/Download/ok.pdf\u0000.jpg",
+            "/storage/emulated/10/Download/classes.dex",
+        ),
+    ) { raw ->
+        val roots = listOf("/storage/emulated/10", "/mnt/usb", "/data/data")
+        val res = RecentFiles.isSafeMediaStorePath(raw, roots)
+        if (res != null) {
+            val (clean, matchedRoot) = res
+            assertTrue(clean.startsWith("$matchedRoot/"))
+            assertFalse(clean.contains('\u0000'))
+            assertFalse(RecentFiles.FORBIDDEN_SYSTEM_PREFIXES.any { FsPath.isWithin(it, clean) })
+            val segs = clean.removePrefix("$matchedRoot/").split('/')
+            assertTrue(segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH)
+            assertTrue(segs.all { FsPath.isSafeName(it) && !it.startsWith('.') })
+            assertFalse(segs.first().equals("Android", ignoreCase = true))
+        }
     }
 
     // ------------------------------------------------------------------ batch rename / unique names
@@ -372,6 +424,14 @@ class ParserFuzzTest {
     @Test
     fun systemDocumentsBridgeAndFriendlyAddressResolution() {
         val quickAccessRoot = "doc://com.google.ambient.streaming.multidevicesync.quickaccess/pixel-8a-uuid"
+        val dirIndex = com.droid.wayfinder.data.DirectoryIndex.EMPTY.withEntries(
+            listOf(
+                com.droid.wayfinder.data.IndexedDirectory("/storage/emulated/0", "Internal storage", depth = 0, source = com.droid.wayfinder.data.DirectorySource.ROOT),
+                com.droid.wayfinder.data.IndexedDirectory("/storage/emulated/0/Ringtones", "Ringtones", depth = 1, source = com.droid.wayfinder.data.DirectorySource.STANDARD),
+                com.droid.wayfinder.data.IndexedDirectory(quickAccessRoot, "Pixel 8a", depth = 0, source = com.droid.wayfinder.data.DirectorySource.ROOT),
+                com.droid.wayfinder.data.IndexedDirectory("doc://com.google.android.documents.linux/linux_root", "Linux files", depth = 0, source = com.droid.wayfinder.data.DirectorySource.ROOT),
+            ),
+        )
         val state = AppState(
             roots = listOf(RootVolume(path = "/storage/emulated/0", label = "Internal storage", removable = false)),
             pairedPhone = com.droid.wayfinder.data.PairedPhone(
@@ -380,6 +440,7 @@ class ParserFuzzTest {
                 isMounted = true,
             ),
             linuxRootPath = "doc://com.google.android.documents.linux/linux_root",
+            directoryIndex = dirIndex,
         )
         val authorities = listOf(
             "com.google.ambient.streaming.multidevicesync.quickaccess",
@@ -435,6 +496,33 @@ class ParserFuzzTest {
             val resolved = resolveAddress(raw, state)
             if (resolved != null) {
                 assertEquals(FsPath.normalize(resolved), resolved)
+                assertFalse("control char in resolved: ${k.escape(resolved)}", resolved.any { it < ' ' || it == '\u007f' })
+                if (resolved.startsWith("/")) {
+                    val localPart = FsPath.zipSplit(resolved)?.first ?: resolved
+                    val segs = localPart.split('/').filter { it.isNotEmpty() }
+                    assertTrue("dot/trash segment in resolved: ${k.escape(resolved)}", segs.all { FsPath.isSafeName(it) && it != ".Wayfinder-Trash" })
+                    assertFalse(
+                        "forbidden local root in resolved: ${k.escape(resolved)}",
+                        com.droid.wayfinder.data.DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, localPart) },
+                    )
+                }
+            }
+
+            val suggestions = dirIndex.suggest(
+                query = raw,
+                rootLabels = state.rootLabels,
+                currentPath = "/storage/emulated/0",
+                showHidden = true,
+                compactRootPath = state.primaryRootPath,
+            )
+            suggestions.forEach { sug ->
+                assertEquals(FsPath.normalize(sug.path), sug.path)
+                assertFalse(sug.displayPath.any { it < ' ' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' })
+                assertFalse(sug.completionText.any { it < ' ' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' })
+                val hint = com.droid.wayfinder.data.computeAddressInlineHint(raw, sug)
+                if (hint != null) {
+                    assertFalse(hint.any { it < ' ' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' })
+                }
             }
         }
     }

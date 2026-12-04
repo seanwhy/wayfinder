@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.view.KeyboardShortcutGroup
+import android.view.Menu
 import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -59,11 +61,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PrivilegedDocumentsAlias.sync(this)
         persistIncomingTreeGrant(intent)
-        prepareIntentExtras()
+        if (!prepareIntentExtras(isInitialLaunch = savedInstanceState == null)) {
+            finish()
+            return
+        }
         // Video frame decoding for thumbnails and Quick Look.
-        coil3.SingletonImageLoader.setSafe { ctx ->
-            coil3.ImageLoader.Builder(ctx).components { add(coil3.video.VideoFrameDecoder.Factory()) }.build()
+        runCatching {
+            coil3.SingletonImageLoader.setSafe { ctx ->
+                coil3.ImageLoader.Builder(ctx).components { add(coil3.video.VideoFrameDecoder.Factory()) }.build()
+            }
         }
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -100,6 +108,7 @@ class MainActivity : ComponentActivity() {
             WayfinderTheme(dark) {
                 var granted by remember { mutableStateOf(hasAccess()) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    PrivilegedDocumentsAlias.sync(this@MainActivity)
                     granted = hasAccess()
                     applyStatusBarVisibility(SharedUi.hideStatusBar.value)
                     vmOrNull?.refreshAll()
@@ -107,7 +116,11 @@ class MainActivity : ComponentActivity() {
                 if (granted) {
                     val vm: BrowserViewModel by viewModels()
                     vmOrNull = vm
-                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                    androidx.compose.runtime.LaunchedEffect(vm) {
+                        if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                            intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
+                        }
                         if (hasAccessOverride == null) {
                             vm.maybeShowDefaultHandlerPrompt()
                         }
@@ -122,9 +135,9 @@ class MainActivity : ComponentActivity() {
      * The view model reads its options from the intent extras (SavedStateHandle), so picker requests
      * (GET_CONTENT / OPEN_DOCUMENT / PICK), VIEW_DOWNLOADS, and ACTION_VIEW are translated into those extras here.
      */
-    private fun prepareIntentExtras() {
+    private fun prepareIntentExtras(isInitialLaunch: Boolean = true): Boolean {
         // Exported activity: other apps may send anything. Internal extras need our token (see IntentGuard).
-        val i = IntentGuard.sanitize(this, intent ?: return).also { if (it !== intent) intent = it }
+        val i = IntentGuard.sanitize(this, intent ?: return true).also { if (it !== intent) intent = it }
         try {
             when (i.action) {
                 Intent.ACTION_GET_CONTENT, Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_PICK -> {
@@ -157,6 +170,18 @@ class MainActivity : ComponentActivity() {
                     if (targetPath != null) {
                         i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
                         i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+                    } else if (isInitialLaunch && isUnsupportedPlainGzipViewIntent(this, i)) {
+                        showUnsupportedPlainGzipToast(this)
+                        return false
+                    }
+                }
+                com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT -> {
+                    if (isInitialLaunch) {
+                        val targetPath = AppShortcutSync.resolveIncomingShortcut(this, i)
+                        if (targetPath != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                        }
                     }
                 }
                 Intent.ACTION_MAIN -> {
@@ -168,6 +193,17 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {
             intent = Intent(i.action)
         }
+        return true
+    }
+
+    override fun onProvideKeyboardShortcuts(
+        data: MutableList<KeyboardShortcutGroup>?,
+        menu: Menu?,
+        deviceId: Int,
+    ) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
+        val vm = vmOrNull ?: return
+        data?.addAll(com.droid.wayfinder.data.KeyboardShortcuts.toSystemGroups(this, dualPane = vm.state.value.dualPane))
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -207,6 +243,7 @@ class MainActivity : ComponentActivity() {
             "application/x-gzip",
             "application/x-tar",
             "application/x-gtar",
+            "application/x-gtar-compressed",
         )
 
         internal fun isSupportedArchiveName(name: String): Boolean {
@@ -215,6 +252,12 @@ class MainActivity : ComponentActivity() {
         }
 
         internal const val APK_MIME = "application/vnd.android.package-archive"
+
+        /** True only for monolithic `.apk` files that Android's platform PackageInstaller can parse directly. */
+        internal fun isSingleApkName(name: String): Boolean {
+            val t = name.trim()
+            return t.length > 4 && t.endsWith(".apk", ignoreCase = true)
+        }
 
         internal fun isApkName(name: String): Boolean {
             val lower = name.lowercase()
@@ -261,12 +304,88 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
 
+        private val PICKER_ACTIONS = setOf(
+            Intent.ACTION_GET_CONTENT,
+            Intent.ACTION_OPEN_DOCUMENT,
+            Intent.ACTION_PICK,
+            Intent.ACTION_OPEN_DOCUMENT_TREE,
+            Intent.ACTION_CREATE_DOCUMENT,
+        )
+
+        internal fun isPickerActivityIntent(intent: Intent?): Boolean {
+            if (intent == null) return false
+            if (intent.action in PICKER_ACTIONS) return true
+            return runCatching { intent.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) }.getOrDefault(false)
+        }
+
+        private fun launchShortcutInSeparateWindow(context: android.content.Context, targetPath: String): Boolean {
+            val out = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+                .putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+            IntentGuard.sign(context, out)
+            return runCatching {
+                context.startActivity(out)
+                true
+            }.getOrDefault(false)
+        }
+
         internal fun routeNewIntent(context: android.content.Context, intent: Intent, vm: BrowserViewModel?): Boolean {
             val i = runCatching { IntentGuard.sanitize(context, intent) }.getOrNull() ?: return false
-            val target = runCatching { externalTargetPath(context, i) }.getOrNull() ?: return false
+            if (i.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                val target = runCatching { AppShortcutSync.resolveIncomingShortcut(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, target)
+                }
+                vm.openShortcutPath(target)
+                return true
+            }
+            val tearSid = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) }.getOrNull()
+            if (tearSid != null && vm != null) {
+                val tearSecret = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET) }.getOrNull()
+                val handled = com.droid.wayfinder.data.TabTransferRegistry.routeTearToExistingWindow(
+                    rawSessionId = tearSid,
+                    rawLaunchSecret = tearSecret,
+                    targetWindowId = vm.registeredWindowId,
+                    targetOwnerId = vm.vmOwnerId,
+                    targetIsPicker = vm.state.value.picker != null,
+                    onAdopt = { claimed -> vm.adoptTransferredTab(claimed) },
+                )
+                if (handled) return true
+            }
+            if (vm?.state?.value?.picker != null) return false
+            val target = runCatching { externalTargetPath(context, i) }.getOrNull()
+            if (target == null) {
+                if (isUnsupportedPlainGzipViewIntent(context, i)) {
+                    showUnsupportedPlainGzipToast(context)
+                    return true
+                }
+                return false
+            }
             if (vm == null) return false
             vm.openExternalPath(target)
             return true
+        }
+
+        internal fun isUnsupportedPlainGzipViewIntent(context: android.content.Context, intent: Intent): Boolean {
+            if (intent.action != Intent.ACTION_VIEW) return false
+            val uri = intent.data ?: return false
+            if (!uri.scheme.equals("content", ignoreCase = true) || uri.authority == "${context.packageName}.fileprovider") {
+                return false
+            }
+            val segName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+            if (isSupportedArchiveName(segName)) return false
+            val candidateName = queryDisplayName(context, uri) ?: segName
+            return isPlainGzipName(candidateName)
+        }
+
+        private fun showUnsupportedPlainGzipToast(context: android.content.Context) {
+            android.widget.Toast.makeText(
+                context,
+                context.getString(R.string.toast_plain_gzip_unsupported),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
         }
 
         private fun resolveTarget(context: android.content.Context, rawTarget: String?, uri: Uri, mimeType: String?): String? {
@@ -328,13 +447,44 @@ class MainActivity : ComponentActivity() {
             return null
         }
 
-        private fun isPrivateAppPath(context: android.content.Context, path: String): Boolean {
-            val rawData = context.applicationInfo?.dataDir ?: return false
+        internal fun isPrivateAppPath(context: android.content.Context, path: String): Boolean {
+            val appInfo = context.applicationInfo
+            val privateDirs = buildList {
+                appInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { add(it) }
+                appInfo?.deviceProtectedDataDir?.takeIf { it.isNotBlank() }?.let { add(it) }
+                runCatching { context.createDeviceProtectedStorageContext()?.dataDir?.path }
+                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.distinct()
+            if (privateDirs.isEmpty()) return false
             val canonical = runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
-            val data = runCatching { java.io.File(rawData).canonicalPath }.getOrDefault(rawData)
-            return com.droid.wayfinder.data.FsPath.isWithin(data, canonical) ||
-                com.droid.wayfinder.data.FsPath.isWithin(rawData, path)
+            return privateDirs.any { rawDir ->
+                val canonDir = runCatching { java.io.File(rawDir).canonicalPath }.getOrDefault(rawDir)
+                com.droid.wayfinder.data.FsPath.isWithin(canonDir, canonical) ||
+                    com.droid.wayfinder.data.FsPath.isWithin(rawDir, path)
+            }
         }
+
+        private fun isPlainGzipName(name: String): Boolean {
+            val lower = name.trim().lowercase()
+            return lower.endsWith(".gz") && !lower.endsWith(".tar.gz")
+        }
+
+        private fun queryDisplayName(context: android.content.Context, uri: Uri): String? = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && !c.isNull(idx)) c.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
 
         private fun stageExternalArchiveToCache(
             context: android.content.Context,
@@ -343,28 +493,47 @@ class MainActivity : ComponentActivity() {
             mimeType: String?,
         ): String? = runCatching {
             val defaultExt = when (mimeType?.lowercase()) {
+                "application/x-gtar-compressed" -> ".tgz"
                 "application/gzip", "application/x-gzip", "application/x-gtar" -> ".tar.gz"
                 "application/x-tar" -> ".tar"
                 else -> ".zip"
             }
-            val rawName = fallbackSeg.takeIf { isSupportedArchiveName(it) } ?: "archive$defaultExt"
-            val safeName = com.droid.wayfinder.data.FileInfo.sanitizeFileName(rawName, "archive$defaultExt")
+            val fallbackArchiveName = "archive$defaultExt"
+            val rawName = if (isSupportedArchiveName(fallbackSeg)) {
+                fallbackSeg
+            } else {
+                val displayName = queryDisplayName(context, uri)
+                if (displayName != null) {
+                    if (isPlainGzipName(displayName)) return null
+                    displayName.takeIf { isSupportedArchiveName(it) } ?: fallbackArchiveName
+                } else {
+                    if (isPlainGzipName(fallbackSeg)) return null
+                    fallbackArchiveName
+                }
+            }
+            val safeName = com.droid.wayfinder.data.FileInfo.sanitizeFileName(rawName, fallbackArchiveName)
+                .let { if (isSupportedArchiveName(it)) it else fallbackArchiveName }
             val dir = java.io.File(context.cacheDir, "view-archive").apply { mkdirs() }
             val dstFile = java.io.File(dir, safeName)
             val maxBytes = 512L * 1024 * 1024 // 512 MB cap for synchronous staging
-            context.contentResolver.openInputStream(uri)?.use { inp ->
-                dstFile.outputStream().use { out ->
-                    val buf = ByteArray(128 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n < 0) break
-                        total += n
-                        if (total > maxBytes) throw java.io.IOException("Archive too large to stage")
-                        out.write(buf, 0, n)
+            try {
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    dstFile.outputStream().use { out ->
+                        val buf = ByteArray(128 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxBytes) throw java.io.IOException("Archive too large to stage")
+                            out.write(buf, 0, n)
+                        }
                     }
-                }
-            } ?: return null
+                } ?: return null
+            } catch (t: Throwable) {
+                runCatching { dstFile.delete() }
+                throw t
+            }
             com.droid.wayfinder.data.FsPath.zipRoot(dstFile.path)
         }.getOrNull()
     }
@@ -379,14 +548,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val vm = vmOrNull
+        if (vm?.state?.value?.picker != null || isPickerActivityIntent(this.intent)) {
+            // Never allow incoming intents to overwrite or steer an active picker window.
+            if (intent.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                val target = clean?.let { runCatching { AppShortcutSync.resolveIncomingShortcut(this, it) }.getOrNull() }
+                if (target != null) {
+                    launchShortcutInSeparateWindow(this, target)
+                }
+            }
+            return
+        }
         setIntent(intent)
         val treeUri = persistIncomingTreeGrant(intent)
         if (treeUri != null) {
-            vmOrNull?.mountSaf(treeUri)
+            vm?.mountSaf(treeUri)
             return
         }
-        // Already running: a "show/open this location" request (folder, file, .apk) navigates this window.
-        if (!routeNewIntent(this, intent, vmOrNull)) vmOrNull?.refreshAll()
+        if (vm == null) {
+            prepareIntentExtras(isInitialLaunch = true)
+            return
+        }
+        // Already running: app shortcuts open in a new tab; other "show/open this location" requests navigate this window.
+        if (!routeNewIntent(this, intent, vm)) vm.refreshAll()
     }
 
     private fun persistIncomingTreeGrant(incoming: Intent?): Uri? {
